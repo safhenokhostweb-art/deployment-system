@@ -72,7 +72,9 @@ class DiskGuard extends Command
         $binary = (string) ($config['janitor_binary'] ?? '/var/www/agents/bin/agent');
         $workspace = (string) ($config['janitor_workspace'] ?? '/var/www/agents');
 
-        if (! is_file($binary) || ! is_executable($binary)) {
+        // Invoked through PHP explicitly, so the agent file itself is not
+        // required to carry an executable bit (it is 0664 in production).
+        if (! is_file($binary)) {
             $this->error("Server Disk Janitor is not available at {$binary}.");
             Log::error('disk guard: janitor binary is missing or not executable', ['binary' => $binary]);
 
