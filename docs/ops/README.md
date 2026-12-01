@@ -32,12 +32,14 @@ php artisan queue:retry <uuid>|all
 
 ## Scheduler
 
-Drives `agent-nonces:prune` (hourly), `deployments:detect-stalled` (every
-5 minutes), and `deployment-system:prune-logs` (daily 03:00) — all defined
-in `service/routes/console.php`. Install the single cron line from
+Drives every command defined in `service/routes/console.php` — including
+`agent-nonces:prune`, `deployments:detect-stalled`,
+`deployment-system:prune-logs` and `disk:guard` (see
+[`disk-guard.md`](disk-guard.md)). Install the single cron line from
 `scheduler.crontab.example` with `crontab -e`. Laravel's own scheduler
 handles the actual timing; cron just needs to invoke `schedule:run` every
-minute.
+minute. Run that cron entry as root: the disk guard invokes the Server Disk
+Janitor, whose targets include root-owned logs and deployment backups.
 
 Verify either is wired up correctly with:
 
