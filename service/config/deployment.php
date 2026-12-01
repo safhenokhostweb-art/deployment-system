@@ -440,4 +440,37 @@ return [
         'file_observation_max_execution_seconds' => (int) env('SENTINEL_FILE_OBSERVATION_MAX_EXECUTION_SECONDS', 30),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Disk guard (disk:guard)
+    |--------------------------------------------------------------------------
+    |
+    | The 2026-12-01 production incident filled the root filesystem and made
+    | SQLite writes fail during a deployment. artifacts:cleanup only removes
+    | Hub artifacts; it never touched the older release backups, rotated
+    | logs and abandoned temp trees that filled the disk.
+    |
+    | disk:guard wraps the existing workspace Server Disk Janitor, whose
+    | allowlist protects .env, databases, media/uploads, active releases and
+    | rollback targets. Below threshold_percent nothing runs. Above it the
+    | janitor runs with dry_run=false; emergency_percent ignores the cooldown
+    | because waiting an hour at 95% is worse than an extra scan.
+    |
+    | The scheduler cron runs as root (see docs/ops/scheduler.crontab.example),
+    | which the janitor needs for root-owned logs and backups.
+    |
+    */
+    'disk_guard' => [
+        'enabled' => (bool) env('DISK_GUARD_ENABLED', true),
+        'path' => (string) env('DISK_GUARD_PATH', '/'),
+        'threshold_percent' => (float) env('DISK_GUARD_THRESHOLD_PERCENT', 75),
+        'emergency_percent' => (float) env('DISK_GUARD_EMERGENCY_PERCENT', 90),
+        'min_interval_minutes' => (int) env('DISK_GUARD_MIN_INTERVAL_MINUTES', 60),
+        'timeout_seconds' => (int) env('DISK_GUARD_TIMEOUT_SECONDS', 900),
+        'janitor_binary' => (string) env('DISK_GUARD_JANITOR_BINARY', '/var/www/agents/bin/agent'),
+        'janitor_workspace' => (string) env('DISK_GUARD_JANITOR_WORKSPACE', '/var/www/agents'),
+        'janitor_policy' => (string) env('DISK_GUARD_JANITOR_POLICY', '/var/www/agents/disk-janitor.json'),
+        'state_path' => (string) env('DISK_GUARD_STATE_PATH', storage_path('app/disk-guard.json')),
+    ],
+
 ];

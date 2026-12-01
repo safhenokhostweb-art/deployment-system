@@ -96,3 +96,14 @@ Schedule::command('releases:retry-awaiting-artifact')
     ->everyFiveMinutes()
     ->withoutOverlapping()
     ->onOneServer();
+
+// Disk guard: runs the Server Disk Janitor (real deletions, not a dry run)
+// whenever the root filesystem crosses DISK_GUARD_THRESHOLD_PERCENT. Below
+// the threshold the command exits before touching the janitor, so the
+// every-fifteen-minute cadence is cheap; an internal cooldown keeps a
+// persistently-full disk from triggering a full scan on every tick.
+Schedule::command('disk:guard')
+    ->everyFifteenMinutes()
+    ->withoutOverlapping(30)
+    ->onOneServer()
+    ->when(fn (): bool => (bool) config('deployment.disk_guard.enabled'));

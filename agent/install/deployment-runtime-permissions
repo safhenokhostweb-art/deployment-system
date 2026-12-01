@@ -9,6 +9,7 @@ fail() {
 
 project_key="${1:-missing}"
 [ "$#" -eq 1 ] || fail "$project_key" validate - 'argument count' 64
+cd /
 OWNER=www-data
 GROUP=www-data
 DIRECTORY_MODE=0775
@@ -47,6 +48,17 @@ case "$project_key" in
       [ -d "$persistent_path" ] || fail "$project_key" validate "$persistent_path" 'required persistent target missing' 68
       [ ! -L "$persistent_path" ] || fail "$project_key" validate "$persistent_path" 'persistent target must not be a symlink' 67
     done
+    # A fresh artifact never contains storage/framework/views (gitignored),
+    # and view.compiled resolves it through realpath(). When it is absent the
+    # Blade compiler receives an empty cache path and every artisan command —
+    # including migrate — aborts with "Please provide a valid cache path."
+    # Create only the RELEASE-LOCAL runtime directories here. storage/app,
+    # storage/logs, public/storage and public/uploads are persistent targets
+    # provisioned outside the release and are never created or replaced here.
+    install -d -o "$OWNER" -g "$GROUP" -m "$DIRECTORY_MODE" \
+      "$ROOT/storage/framework/cache" "$ROOT/storage/framework/sessions" "$ROOT/storage/framework/views" \
+      "$ROOT/bootstrap/cache" \
+      || fail "$project_key" prepare "$ROOT/storage/framework/views" 'install release-local runtime directories' 69
     paths=(
       "${persistent_paths[@]}"
       "$ROOT/storage/framework/cache"
