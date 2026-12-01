@@ -463,7 +463,7 @@ return [
     'disk_guard' => [
         'enabled' => (bool) env('DISK_GUARD_ENABLED', true),
         'path' => (string) env('DISK_GUARD_PATH', '/'),
-        'threshold_percent' => (float) env('DISK_GUARD_THRESHOLD_PERCENT', 75),
+        'threshold_percent' => (float) env('DISK_GUARD_THRESHOLD_PERCENT', 85),
         'emergency_percent' => (float) env('DISK_GUARD_EMERGENCY_PERCENT', 90),
         'min_interval_minutes' => (int) env('DISK_GUARD_MIN_INTERVAL_MINUTES', 60),
         'timeout_seconds' => (int) env('DISK_GUARD_TIMEOUT_SECONDS', 900),

@@ -10,8 +10,10 @@ Server Disk Janitor (`/var/www/agents`, policy `disk-janitor.json`).
 ## Behaviour
 
 - Scheduled every 15 minutes from `routes/console.php`.
-- Below `DISK_GUARD_THRESHOLD_PERCENT` (default 75%) it exits before
-  starting the janitor.
+- Below `DISK_GUARD_THRESHOLD_PERCENT` (default 85%) it exits before
+  starting the janitor. A healthy artifact deploy temporarily sits near
+  78% (live release plus its rollback backup), so a 75% trigger would run
+  without being able to reclaim anything.
 - At or above the threshold it runs
   `php /var/www/agents/bin/agent run disk.clean --target=server-disk-janitor`
   with `{"dry_run":false}`; the janitor's allowlist and protection rules
