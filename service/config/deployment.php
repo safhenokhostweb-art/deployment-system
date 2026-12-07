@@ -473,4 +473,8 @@ return [
         'state_path' => (string) env('DISK_GUARD_STATE_PATH', storage_path('app/disk-guard.json')),
     ],
 
+    'server_disk_agent' => [
+        'secret' => (string) env('SERVER_DISK_AGENT_SECRET', ''),
+    ],
+
 ];

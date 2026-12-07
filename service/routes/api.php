@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\ProjectReleaseController;
 use App\Http\Controllers\Api\ServerAgentControlJobController;
 use App\Http\Controllers\Api\ServerAgentPackageBuildJobController;
 use App\Http\Controllers\Api\ServerAgentPackageController;
+use App\Http\Controllers\Api\ServerDiskAgentController;
 use Illuminate\Support\Facades\Route;
 
 // GitHub -> Deployment Service. Authenticated by per-project HMAC signature
@@ -79,6 +80,14 @@ Route::middleware('agent.signed')->prefix('agent')->group(function () {
     Route::get('/control-jobs/next', [ServerAgentControlJobController::class, 'next'])->name('agent.control-jobs.next');
     Route::post('/control-jobs/{id}/report', [ServerAgentControlJobController::class, 'report'])->name('agent.control-jobs.report');
     Route::get('/server-agent-packages/{id}/download', [ServerAgentPackageController::class, 'download'])->name('agent.server-agent-packages.download');
+});
+
+// Full-server disk audit & safe cleanup (signed by saas-platform RemoteAgentClient
+// using X-Agent-Timestamp + X-Agent-Signature over "{METHOD}.{path}.{timestamp}.{body}").
+Route::middleware('server-disk-agent.signed')->prefix('agent')->group(function () {
+    Route::get('/health', [ServerDiskAgentController::class, 'health'])->name('agent.server-disk.health');
+    Route::get('/server-disk-audit', [ServerDiskAgentController::class, 'audit'])->name('agent.server-disk.audit');
+    Route::post('/server-disk-cleanup', [ServerDiskAgentController::class, 'cleanup'])->name('agent.server-disk.cleanup');
 });
 
 // Phase 5: Local Development Publisher Agent. A pending local agent has

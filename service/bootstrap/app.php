@@ -3,6 +3,7 @@
 use App\Http\Middleware\SetDashboardLocale;
 use App\Http\Middleware\VerifyAgentRequestSignature;
 use App\Http\Middleware\VerifyLocalAgentRequestSignature;
+use App\Http\Middleware\VerifyServerDiskAgentSignature;
 use App\Support\DashboardMessageTranslator;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -22,6 +23,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'agent.signed' => VerifyAgentRequestSignature::class,
             'local-agent.signed' => VerifyLocalAgentRequestSignature::class,
+            'server-disk-agent.signed' => VerifyServerDiskAgentSignature::class,
         ]);
         // Presentation-only: sets the dashboard's display locale to Persian
         // and translates the fixed set of hardcoded Service/Controller
