@@ -36,6 +36,7 @@ class ServerDiskAgentTest extends TestCase
         $this->get('/api/agent/health', ['Accept' => 'application/json'])->assertStatus(401);
         $this->get('/api/agent/server-disk-audit', ['Accept' => 'application/json'])->assertStatus(401);
         $this->postJson('/api/agent/server-disk-cleanup', ['paths' => ['/tmp/x.zip']])->assertStatus(401);
+        $this->postJson('/api/agent/customer-packages/prune', [])->assertStatus(401);
 
         // Stale timestamp (>300s)
         $staleTs = (string) (time() - 600);
@@ -142,6 +143,112 @@ class ServerDiskAgentTest extends TestCase
         $this->assertFalse($service->isSafePath('/var/www/customer-site/storage/app/public/a.jpg'));
         $this->assertFalse($service->isSafePath('/var/www/deployment-system/persistent/database/db.sqlite'));
         $this->assertFalse($service->isSafePath('/var/log/../../etc/passwd'));
+    }
+
+    public function test_prune_customer_packages_keeps_newest_five_and_protects_active_package(): void
+    {
+        $packagesDir = $this->tempDir . '/install-packages';
+        @mkdir($packagesDir, 0777, true);
+
+        $versions = ['1.1.25', '1.1.26', '1.1.27', '1.1.28', '1.1.29', '1.1.30', '1.1.31', '1.1.32'];
+        $files = [];
+        foreach ($versions as $idx => $ver) {
+            $path = $packagesDir . "/customer-site-v{$ver}.zip";
+            file_put_contents($path, str_repeat((string) $idx, 512));
+            touch($path, time() - ((count($versions) - $idx) * 60));
+            $files[$ver] = $path;
+        }
+
+        // Mark v1.1.25 (oldest) as in-use via lock sidecar, and v1.1.26 via protected_paths.
+        file_put_contents($files['1.1.25'] . '.in-use', 'active');
+
+        config([
+            'deployment.server_disk_agent.extra_allowed_roots' => [$this->tempDir],
+            'deployment.server_disk_agent.customer_packages_glob' => $packagesDir . '/*.zip',
+            'deployment.server_disk_agent.customer_packages_keep' => 5,
+            'deployment.server_disk_agent.saas_platform_env_path' => '',
+        ]);
+
+        // Dry run keeps all files intact
+        $dryPayload = [
+            'dry_run' => true,
+            'protected_paths' => [$files['1.1.26']],
+            'actor' => 'agent#dry',
+        ];
+        $this->postJson(
+            '/api/agent/customer-packages/prune',
+            $dryPayload,
+            $this->sign('POST', '/agent/customer-packages/prune', (string) json_encode($dryPayload, JSON_UNESCAPED_UNICODE))
+        )->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('dry_run', true)
+            ->assertJsonPath('keep_count', 5)
+            ->assertJsonPath('total_packages', 8)
+            ->assertJsonCount(5, 'kept_paths')
+            ->assertJsonCount(2, 'protected_paths')
+            ->assertJsonCount(1, 'pruned_paths')
+            ->assertJsonPath('deleted_count', 0);
+
+        foreach ($files as $path) {
+            $this->assertFileExists($path);
+        }
+
+        // Real execution deletes only v1.1.27 (older than newest 5 and not active/protected)
+        $execPayload = [
+            'dry_run' => false,
+            'protected_paths' => [$files['1.1.26']],
+            'actor' => 'agent#exec',
+        ];
+        $this->postJson(
+            '/api/agent/customer-packages/prune',
+            $execPayload,
+            $this->sign('POST', '/agent/customer-packages/prune', (string) json_encode($execPayload, JSON_UNESCAPED_UNICODE))
+        )->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('dry_run', false)
+            ->assertJsonPath('deleted_count', 1)
+            ->assertJsonPath('reclaimed_bytes', 512)
+            ->assertJsonPath('pruned_paths.0', $files['1.1.27']);
+
+        $this->assertFileDoesNotExist($files['1.1.27']);
+        $this->assertFileExists($files['1.1.25']);
+        $this->assertFileExists($files['1.1.26']);
+        foreach (['1.1.28', '1.1.29', '1.1.30', '1.1.31', '1.1.32'] as $keptVer) {
+            $this->assertFileExists($files[$keptVer]);
+        }
+
+        $this->assertDatabaseHas('audit_log_entries', [
+            'action' => 'server_disk_agent.customer_packages_pruned',
+            'actor_identifier' => 'agent#exec',
+        ]);
+    }
+
+    public function test_cleanup_skips_protected_customer_package_paths(): void
+    {
+        $packagesDir = $this->tempDir . '/install-packages';
+        @mkdir($packagesDir, 0777, true);
+        $activePkg = $packagesDir . '/customer-site-v1.1.30.zip';
+        file_put_contents($activePkg, str_repeat('p', 256));
+
+        config([
+            'deployment.server_disk_agent.extra_allowed_roots' => [$this->tempDir],
+            'deployment.server_disk_agent.customer_packages_glob' => $packagesDir . '/*.zip',
+        ]);
+
+        $payload = [
+            'paths' => [$activePkg],
+            'protected_paths' => [$activePkg],
+            'actor' => 'admin#1',
+        ];
+        $this->postJson(
+            '/api/agent/server-disk-cleanup',
+            $payload,
+            $this->sign('POST', '/agent/server-disk-cleanup', (string) json_encode($payload, JSON_UNESCAPED_UNICODE))
+        )->assertOk()
+            ->assertJsonPath('deleted_count', 0)
+            ->assertJsonPath('skipped_paths.0', $activePkg);
+
+        $this->assertFileExists($activePkg);
     }
 
     /**

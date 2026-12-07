@@ -475,6 +475,17 @@ return [
 
     'server_disk_agent' => [
         'secret' => (string) env('SERVER_DISK_AGENT_SECRET', ''),
+        'customer_packages_glob' => (string) env(
+            'SERVER_DISK_AGENT_CUSTOMER_PACKAGES_GLOB',
+            '/var/www/saas-platform/storage/app/install-packages/*.zip'
+        ),
+        'customer_packages_keep' => max(1, (int) env('SERVER_DISK_AGENT_CUSTOMER_PACKAGES_KEEP', 5)),
+        'customer_packages_auto_prune' => (bool) env('SERVER_DISK_AGENT_CUSTOMER_PACKAGES_AUTO_PRUNE', true),
+        'protected_package_paths' => [],
+        'saas_platform_env_path' => (string) env(
+            'SERVER_DISK_AGENT_SAAS_ENV_PATH',
+            '/var/www/saas-platform/.env'
+        ),
     ],
 
 ];

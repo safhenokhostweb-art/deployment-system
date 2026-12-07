@@ -4,6 +4,7 @@ namespace App\Services\Ops;
 
 use App\Models\AuditLogEntry;
 use Illuminate\Support\Facades\Log;
+use PDO;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -115,12 +116,19 @@ class ServerDiskAgentService
     /**
      * @param list<string> $categories
      * @param list<string> $paths
+     * @param list<string> $protectedPaths
      * @return array<string, mixed>
      */
-    public function cleanup(array $categories, array $paths, string $actor = 'system', ?string $ipAddress = null): array
-    {
+    public function cleanup(
+        array $categories,
+        array $paths,
+        string $actor = 'system',
+        ?string $ipAddress = null,
+        array $protectedPaths = []
+    ): array {
         $safeCategories = array_values(array_intersect($categories, self::ALLOWED_CATEGORIES));
         $diskBefore = $this->diskStats();
+        $protectedSet = $this->resolveProtectedPackageSet($protectedPaths);
 
         $targets = [];
         foreach ($paths as $rawPath) {
@@ -158,7 +166,7 @@ class ServerDiskAgentService
                 continue;
             }
 
-            if (is_link($target)) {
+            if (is_link($target) || $this->isProtectedPackagePath($target, $protectedSet)) {
                 $skipped[] = $target;
                 continue;
             }
@@ -200,6 +208,182 @@ class ServerDiskAgentService
             'disk_before' => $diskBefore,
             'disk_after' => $diskAfter,
         ];
+    }
+
+    /**
+     * Enforce the customer update package retention policy (keep newest N,
+     * default 5, while always protecting active/in-use packages).
+     *
+     * @param list<string> $protectedPaths
+     * @return array<string, mixed>
+     */
+    public function pruneCustomerPackages(
+        array $protectedPaths = [],
+        bool $dryRun = false,
+        string $actor = 'system',
+        ?string $ipAddress = null
+    ): array {
+        $diskBefore = $this->diskStats();
+        $keepCount = max(1, (int) config('deployment.server_disk_agent.customer_packages_keep', 5));
+        $plan = $this->planCustomerPackageRetention($protectedPaths, $keepCount);
+
+        $keptPaths = [];
+        $activeProtectedPaths = [];
+        $prunedPaths = [];
+        $skippedPaths = [];
+        $deletedCount = 0;
+        $reclaimedBytes = 0;
+
+        foreach ($plan as $entry) {
+            $path = $entry['path'];
+            $decision = $entry['decision'];
+
+            if ($decision === 'keep_newest') {
+                $keptPaths[] = $path;
+                continue;
+            }
+
+            if ($decision === 'protected') {
+                $activeProtectedPaths[] = $path;
+                continue;
+            }
+
+            if ($dryRun) {
+                $prunedPaths[] = $path;
+                continue;
+            }
+
+            if (!file_exists($path) || is_link($path) || !$this->isSafePath($path)) {
+                $skippedPaths[] = $path;
+                continue;
+            }
+
+            [$size, $files] = $this->measurePath($path);
+            if ($this->deletePath($path)) {
+                $deletedCount += max(1, $files);
+                $reclaimedBytes += $size;
+                $prunedPaths[] = $path;
+            } else {
+                $skippedPaths[] = $path;
+            }
+        }
+
+        $diskAfter = $this->diskStats();
+
+        $auditMetadata = [
+            'dry_run' => $dryRun,
+            'keep_count' => $keepCount,
+            'total_packages' => count($plan),
+            'kept_count' => count($keptPaths),
+            'protected_count' => count($activeProtectedPaths),
+            'pruned_count' => count($prunedPaths),
+            'deleted_count' => $deletedCount,
+            'reclaimed_bytes' => $reclaimedBytes,
+            'skipped_count' => count($skippedPaths),
+            'pruned_paths' => $prunedPaths,
+            'protected_paths' => $activeProtectedPaths,
+        ];
+
+        Log::info('ServerDiskAgentService: customer update packages retention run', $auditMetadata);
+
+        try {
+            AuditLogEntry::record(
+                actorType: $actor === 'system' ? AuditLogEntry::ACTOR_SYSTEM : AuditLogEntry::ACTOR_AGENT,
+                actorIdentifier: $actor,
+                action: 'server_disk_agent.customer_packages_pruned',
+                metadata: $auditMetadata,
+                ipAddress: $ipAddress,
+            );
+        } catch (Throwable) {
+            // Audit log failure must not fail retention response.
+        }
+
+        return [
+            'ok' => true,
+            'dry_run' => $dryRun,
+            'keep_count' => $keepCount,
+            'total_packages' => count($plan),
+            'kept_paths' => $keptPaths,
+            'protected_paths' => $activeProtectedPaths,
+            'pruned_paths' => $prunedPaths,
+            'deleted_count' => $deletedCount,
+            'reclaimed_bytes' => $reclaimedBytes,
+            'skipped_paths' => $skippedPaths,
+            'disk_before' => $diskBefore,
+            'disk_after' => $diskAfter,
+        ];
+    }
+
+    /**
+     * @param list<string> $explicitProtectedPaths
+     * @return list<array{path: string, version: ?string, mtime: int, size_bytes: int, file_count: int, decision: string}>
+     */
+    public function planCustomerPackageRetention(array $explicitProtectedPaths = [], ?int $keepCount = null): array
+    {
+        $pattern = (string) config(
+            'deployment.server_disk_agent.customer_packages_glob',
+            '/var/www/saas-platform/storage/app/install-packages/*.zip'
+        );
+        $keep = max(1, $keepCount ?? (int) config('deployment.server_disk_agent.customer_packages_keep', 5));
+        $matches = @glob($pattern, GLOB_NOSORT) ?: [];
+        if ($matches === []) {
+            return [];
+        }
+
+        $protectedSet = $this->resolveProtectedPackageSet($explicitProtectedPaths, dirname($pattern));
+
+        $entries = [];
+        foreach ($matches as $rawPath) {
+            $normalized = $this->normalizePath($rawPath);
+            if ($normalized === '' || is_link($normalized) || !$this->isSafePath($normalized)) {
+                continue;
+            }
+
+            $entries[] = [
+                'path' => $normalized,
+                'version' => $this->extractPackageVersion($normalized),
+                'mtime' => (int) (@filemtime($normalized) ?: 0),
+            ];
+        }
+
+        usort($entries, function (array $a, array $b): int {
+            if ($a['version'] !== null && $b['version'] !== null) {
+                $cmp = version_compare($b['version'], $a['version']);
+                if ($cmp !== 0) {
+                    return $cmp;
+                }
+            }
+
+            $mtimeCmp = $b['mtime'] <=> $a['mtime'];
+            if ($mtimeCmp !== 0) {
+                return $mtimeCmp;
+            }
+
+            return strcmp(basename($b['path']), basename($a['path']));
+        });
+
+        $plan = [];
+        foreach ($entries as $index => $entry) {
+            $path = $entry['path'];
+            [$size, $files] = $this->measurePath($path);
+
+            $decision = match (true) {
+                $index < $keep => 'keep_newest',
+                $this->isProtectedPackagePath($path, $protectedSet) => 'protected',
+                default => 'prune',
+            };
+
+            $plan[] = [
+                'path' => $path,
+                'version' => $entry['version'],
+                'mtime' => $entry['mtime'],
+                'size_bytes' => $size,
+                'file_count' => max(1, $files),
+                'decision' => $decision,
+            ];
+        }
+
+        return $plan;
     }
 
     public function isSafePath(string $path): bool
@@ -258,7 +442,7 @@ class ServerDiskAgentService
                     '/var/www/sandogh-release*',
                 ], 'نسخه پشتیبان یا ریلیز قدیمی استقرار'),
                 $this->collectNewestKept('/var/www/deployment-system/persistent/artifacts/*', 2, 'آرتیفکت قدیمی بیلد استقرار'),
-                $this->collectNewestKept('/var/www/saas-platform/storage/app/install-packages/*.zip', 3, 'پکیج نصب قدیمی'),
+                $this->collectPrunableCustomerPackages(),
             );
         }
 
@@ -551,6 +735,239 @@ class ServerDiskAgentService
             Log::warning('ServerDiskAgentService: failed to delete path', ['path' => $path, 'error' => $e->getMessage()]);
 
             return false;
+        }
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function collectPrunableCustomerPackages(): array
+    {
+        $items = [];
+        foreach ($this->planCustomerPackageRetention() as $entry) {
+            if ($entry['decision'] !== 'prune') {
+                continue;
+            }
+            $items[] = [
+                'path' => $entry['path'],
+                'size_bytes' => $entry['size_bytes'],
+                'file_count' => $entry['file_count'],
+                'reason' => 'پکیج نصب قدیمی (بیش از ۵ نسخه آخر)',
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * @param list<string> $explicitProtectedPaths
+     * @return array<string, true>
+     */
+    private function resolveProtectedPackageSet(array $explicitProtectedPaths = [], ?string $packagesDir = null): array
+    {
+        $set = [];
+        $addProtected = function (string $candidate) use (&$set): void {
+            $normalized = $this->normalizePath($candidate);
+            if ($normalized === '') {
+                return;
+            }
+            $set[$normalized] = true;
+            $real = @realpath($normalized);
+            if ($real !== false) {
+                $set[$this->normalizePath($real)] = true;
+            }
+        };
+
+        foreach ($explicitProtectedPaths as $p) {
+            if (is_string($p)) {
+                $addProtected($p);
+            }
+        }
+
+        foreach ((array) config('deployment.server_disk_agent.protected_package_paths', []) as $p) {
+            if (is_string($p)) {
+                $addProtected($p);
+            }
+        }
+
+        $dir = $packagesDir !== null
+            ? $this->normalizePath($packagesDir)
+            : $this->normalizePath(dirname((string) config(
+                'deployment.server_disk_agent.customer_packages_glob',
+                '/var/www/saas-platform/storage/app/install-packages/*.zip'
+            )));
+
+        if ($dir !== '' && is_dir($dir)) {
+            foreach (@scandir($dir) ?: [] as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $full = $dir . '/' . $entry;
+                if (is_link($full)) {
+                    $target = @readlink($full);
+                    if (is_string($target) && $target !== '') {
+                        $resolved = str_starts_with($target, '/') || (PHP_OS_FAMILY === 'Windows' && preg_match('/^[A-Za-z]:[\/\\\\]/', $target) === 1)
+                            ? $target
+                            : $dir . '/' . $target;
+                        $addProtected($resolved);
+                    }
+                    $real = @realpath($full);
+                    if ($real !== false) {
+                        $addProtected($real);
+                    }
+                }
+
+                foreach (['.lock', '.in-use', '.active'] as $suffix) {
+                    if (str_ends_with($entry, '.zip' . $suffix)) {
+                        $zipName = substr($entry, 0, -strlen($suffix));
+                        $addProtected($dir . '/' . $zipName);
+                    }
+                }
+            }
+
+            foreach (['.active-package', 'active.json'] as $markerFile) {
+                $markerPath = $dir . '/' . $markerFile;
+                if (!is_file($markerPath)) {
+                    continue;
+                }
+                $raw = trim((string) @file_get_contents($markerPath));
+                if ($raw === '') {
+                    continue;
+                }
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    if (!empty($decoded['local_path']) && is_string($decoded['local_path'])) {
+                        $addProtected($decoded['local_path']);
+                    }
+                    if (!empty($decoded['filename']) && is_string($decoded['filename'])) {
+                        $addProtected($dir . '/' . ltrim($decoded['filename'], '/\\'));
+                    }
+                    if (!empty($decoded['version']) && is_string($decoded['version'])) {
+                        $addProtected($dir . '/customer-site-v' . ltrim($decoded['version'], 'vV') . '.zip');
+                    }
+                } else {
+                    $candidate = str_contains($raw, '/') || str_contains($raw, '\\')
+                        ? $raw
+                        : $dir . '/' . $raw;
+                    $addProtected($candidate);
+                }
+            }
+        }
+
+        foreach ($this->readActivePackagesFromSaasPlatformDb($dir) as $dbPath) {
+            $addProtected($dbPath);
+        }
+
+        return $set;
+    }
+
+    /**
+     * @param array<string, true> $protectedSet
+     */
+    private function isProtectedPackagePath(string $path, array $protectedSet): bool
+    {
+        $normalized = $this->normalizePath($path);
+        if (isset($protectedSet[$normalized])) {
+            return true;
+        }
+        $real = @realpath($normalized);
+        if ($real !== false && isset($protectedSet[$this->normalizePath($real)])) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function extractPackageVersion(string $path): ?string
+    {
+        $base = basename($path);
+        if (preg_match('/v?(\d+\.\d+\.\d+(?:[-+._][A-Za-z0-9.]+)?)(?=\.zip$)/i', $base, $m) === 1) {
+            return $m[1];
+        }
+
+        return null;
+    }
+
+    /**
+     * Best-effort read-only lookup of active customer installation packages in
+     * saas-platform's database so cron/scheduler runs protect is_active = 1
+     * packages without needing caller hints.
+     *
+     * @return list<string>
+     */
+    private function readActivePackagesFromSaasPlatformDb(string $packagesDir): array
+    {
+        $envPath = (string) config('deployment.server_disk_agent.saas_platform_env_path', '');
+        if ($envPath === '' || !is_file($envPath) || !is_readable($envPath)) {
+            return [];
+        }
+
+        try {
+            $env = [];
+            foreach (@file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+                $line = trim($line);
+                if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+                    continue;
+                }
+                [$k, $v] = explode('=', $line, 2);
+                $env[trim($k)] = trim($v, " \t\n\r\0\x0B\"'");
+            }
+
+            $connection = strtolower((string) ($env['DB_CONNECTION'] ?? ''));
+            $database = (string) ($env['DB_DATABASE'] ?? '');
+            if ($connection === '' || $database === '') {
+                return [];
+            }
+
+            $pdo = match ($connection) {
+                'sqlite' => new PDO('sqlite:' . $database),
+                'mysql', 'mariadb' => new PDO(
+                    sprintf(
+                        'mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4',
+                        $env['DB_HOST'] ?? '127.0.0.1',
+                        $env['DB_PORT'] ?? '3306',
+                        $database
+                    ),
+                    $env['DB_USERNAME'] ?? '',
+                    $env['DB_PASSWORD'] ?? '',
+                    [PDO::ATTR_TIMEOUT => 2]
+                ),
+                'pgsql' => new PDO(
+                    sprintf(
+                        'pgsql:host=%s;port=%s;dbname=%s',
+                        $env['DB_HOST'] ?? '127.0.0.1',
+                        $env['DB_PORT'] ?? '5432',
+                        $database
+                    ),
+                    $env['DB_USERNAME'] ?? '',
+                    $env['DB_PASSWORD'] ?? '',
+                    [PDO::ATTR_TIMEOUT => 2]
+                ),
+                default => null,
+            };
+
+            if ($pdo === null) {
+                return [];
+            }
+
+            $stmt = $pdo->query('SELECT version, local_path FROM customer_installation_packages WHERE is_active = 1');
+            if ($stmt === false) {
+                return [];
+            }
+
+            $paths = [];
+            while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                if (!empty($row['local_path'])) {
+                    $paths[] = (string) $row['local_path'];
+                }
+                if (!empty($row['version']) && $packagesDir !== '') {
+                    $paths[] = $packagesDir . '/customer-site-v' . ltrim((string) $row['version'], 'vV') . '.zip';
+                }
+            }
+
+            return $paths;
+        } catch (Throwable) {
+            return [];
         }
     }
 

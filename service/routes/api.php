@@ -88,6 +88,7 @@ Route::middleware('server-disk-agent.signed')->prefix('agent')->group(function (
     Route::get('/health', [ServerDiskAgentController::class, 'health'])->name('agent.server-disk.health');
     Route::get('/server-disk-audit', [ServerDiskAgentController::class, 'audit'])->name('agent.server-disk.audit');
     Route::post('/server-disk-cleanup', [ServerDiskAgentController::class, 'cleanup'])->name('agent.server-disk.cleanup');
+    Route::post('/customer-packages/prune', [ServerDiskAgentController::class, 'pruneCustomerPackages'])->name('agent.server-disk.prune-customer-packages');
 });
 
 // Phase 5: Local Development Publisher Agent. A pending local agent has

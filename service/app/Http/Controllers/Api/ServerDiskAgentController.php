@@ -37,11 +37,14 @@ class ServerDiskAgentController extends Controller
             'categories.*' => ['string', 'in:' . implode(',', ServerDiskAgentService::ALLOWED_CATEGORIES)],
             'paths' => ['nullable', 'array'],
             'paths.*' => ['string', 'max:500'],
+            'protected_paths' => ['nullable', 'array'],
+            'protected_paths.*' => ['string', 'max:500'],
             'actor' => ['nullable', 'string', 'max:120'],
         ]);
 
         $categories = $data['categories'] ?? [];
         $paths = $data['paths'] ?? [];
+        $protectedPaths = $data['protected_paths'] ?? [];
 
         if ($categories === [] && $paths === []) {
             return response()->json([
@@ -54,6 +57,26 @@ class ServerDiskAgentController extends Controller
             categories: $categories,
             paths: $paths,
             actor: (string) ($data['actor'] ?? 'system'),
+            ipAddress: $request->ip(),
+            protectedPaths: $protectedPaths,
+        );
+
+        return response()->json($result);
+    }
+
+    public function pruneCustomerPackages(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'dry_run' => ['nullable', 'boolean'],
+            'protected_paths' => ['nullable', 'array'],
+            'protected_paths.*' => ['string', 'max:500'],
+            'actor' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $result = $this->diskAgent->pruneCustomerPackages(
+            protectedPaths: $data['protected_paths'] ?? [],
+            dryRun: (bool) ($data['dry_run'] ?? false),
+            actor: (string) ($data['actor'] ?? 'agent'),
             ipAddress: $request->ip(),
         );
 

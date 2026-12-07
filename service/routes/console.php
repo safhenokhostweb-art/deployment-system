@@ -107,3 +107,12 @@ Schedule::command('disk:guard')
     ->withoutOverlapping(30)
     ->onOneServer()
     ->when(fn (): bool => (bool) config('deployment.disk_guard.enabled'));
+
+// Customer update package retention (Server Disk Janitor): keeps the newest
+// SERVER_DISK_AGENT_CUSTOMER_PACKAGES_KEEP (default 5) packages and protects
+// any active/in-use package, pruning older archives automatically without SSH.
+Schedule::command('server-disk:prune-customer-packages')
+    ->hourly()
+    ->when(fn (): bool => (bool) config('deployment.server_disk_agent.customer_packages_auto_prune', true))
+    ->withoutOverlapping()
+    ->onOneServer();
