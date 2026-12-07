@@ -170,7 +170,13 @@ final class LocalBuildRunner
         }
 
         if (is_file("{$repositoryPath}/package.json")) {
-            $installCommand = array_merge($this->resolvedNpmCommand(), ['ci', '--include=dev', ...self::NPM_QUIET_FLAGS]);
+            $npmCacheDir = self::ensureWritableNpmCacheDir();
+            $baseNpmFlags = array_merge(
+                ['ci', '--include=dev', '--prefer-offline'],
+                $npmCacheDir !== null ? ['--cache', $npmCacheDir] : [],
+                self::NPM_QUIET_FLAGS,
+            );
+            $installCommand = array_merge($this->resolvedNpmCommand(), $baseNpmFlags);
             $log[] = self::describe($installCommand);
             $installResult = $this->runner->run(
                 $installCommand,
@@ -181,6 +187,32 @@ final class LocalBuildRunner
                 static fn (string $output): bool => self::npmLikelySucceeded($output, isInstallCommand: true),
                 $this->npmLogSink('npm ci'),
             );
+
+            // If npm ci failed due to a transient network/cache/permission error (never on timeout),
+            // retry once with a brand-new isolated temp cache directory.
+            if ($installResult['exitCode'] !== 0
+                && ! ($installResult['timedOut'] ?? false)
+                && preg_match('/\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|EPERM|EACCES|ENOTEMPTY|EINTEGRITY|Z_DATA_ERROR|cache)\b/i', $installResult['output']) === 1
+            ) {
+                $freshCache = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'la-npm-fresh-' . mt_rand(100000, 999999);
+                @mkdir($freshCache, 0777, true);
+                $retryCommand = array_merge(
+                    $this->resolvedNpmCommand(),
+                    ['ci', '--include=dev', '--cache', $freshCache],
+                    self::NPM_QUIET_FLAGS,
+                );
+                $log[] = self::describe($retryCommand);
+                $installResult = $this->runner->run(
+                    $retryCommand,
+                    $repositoryPath,
+                    $this->npmInstallTimeoutSeconds,
+                    $onTick,
+                    $this->npmGracePeriodSeconds,
+                    static fn (string $output): bool => self::npmLikelySucceeded($output, isInstallCommand: true),
+                    $this->npmLogSink('npm ci (fresh cache retry)'),
+                );
+                self::removeDirectoryBestEffort($freshCache);
+            }
 
             if ($installResult['exitCode'] !== 0) {
                 throw new LocalBuildFailedException(
@@ -461,5 +493,38 @@ final class LocalBuildRunner
     private static function tail(string $output, int $maxChars = 4000): string
     {
         return mb_strlen($output) > $maxChars ? '...' . mb_substr($output, -$maxChars) : $output;
+    }
+
+    private static function ensureWritableNpmCacheDir(): ?string
+    {
+        $dir = rtrim(sys_get_temp_dir(), '\\/') . DIRECTORY_SEPARATOR . 'local-agent-npm-cache';
+        if (! is_dir($dir) && ! @mkdir($dir, 0777, true) && ! is_dir($dir)) {
+            return null;
+        }
+
+        return is_writable($dir) ? $dir : null;
+    }
+
+    private static function removeDirectoryBestEffort(string $dir): void
+    {
+        if (! is_dir($dir)) {
+            return;
+        }
+        $items = @scandir($dir);
+        if (! is_array($items)) {
+            return;
+        }
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+            $path = $dir . DIRECTORY_SEPARATOR . $item;
+            if (is_dir($path) && ! is_link($path)) {
+                self::removeDirectoryBestEffort($path);
+            } else {
+                @unlink($path);
+            }
+        }
+        @rmdir($dir);
     }
 }
