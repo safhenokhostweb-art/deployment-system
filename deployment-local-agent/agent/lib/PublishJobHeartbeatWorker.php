@@ -201,6 +201,7 @@ final class PublishJobHeartbeatWorker
             return 2;
         }
 
+        require_once __DIR__ . '/SecretRedactor.php';
         require_once __DIR__ . '/Security.php';
         require_once __DIR__ . '/Logger.php';
         require_once __DIR__ . '/Client.php';
@@ -264,6 +265,12 @@ final class PublishJobHeartbeatWorker
     }
 }
 
-if (PHP_SAPI === 'cli' && in_array('--worker', $argv, true) && realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
-    exit(PublishJobHeartbeatWorker::runWorker(array_slice($argv, 1)));
+if (PHP_SAPI === 'cli' && in_array('--worker', $argv, true)) {
+    $scriptPath = (string) realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
+    $matchesSelf = PHP_OS_FAMILY === 'Windows'
+        ? strcasecmp($scriptPath, __FILE__) === 0
+        : $scriptPath === __FILE__;
+    if ($matchesSelf) {
+        exit(PublishJobHeartbeatWorker::runWorker(array_slice($argv, 1)));
+    }
 }
