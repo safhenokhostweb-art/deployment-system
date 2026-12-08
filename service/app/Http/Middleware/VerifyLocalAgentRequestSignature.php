@@ -69,7 +69,17 @@ class VerifyLocalAgentRequestSignature
         $tempFile = null;
         if ($isContentUpload) {
             $tempFile = tempnam(sys_get_temp_dir(), 'hub_art_up_');
-            $tempHandle = fopen($tempFile, 'wb');
+            $tempHandle = $tempFile !== false ? fopen($tempFile, 'wb') : false;
+            if ($tempFile === false || $tempHandle === false) {
+                if (is_string($tempFile) && file_exists($tempFile)) {
+                    @unlink($tempFile);
+                }
+
+                return response()->json([
+                    'message' => 'Hub could not allocate a temporary file for artifact upload.',
+                ], 500);
+            }
+
             $hashCtx = hash_init('sha256');
             $totalBytes = 0;
             $stream = $request->getContent(true);
@@ -92,17 +102,34 @@ class VerifyLocalAgentRequestSignature
             $contentLength = (int) $request->header('Content-Length', 0);
             if ($contentLength > 0 && $totalBytes === 0) {
                 @unlink($tempFile);
+                $diagnostics = $this->uploadLimitDiagnostics($contentLength, $totalBytes);
                 AuditLogEntry::record(
                     actorType: AuditLogEntry::ACTOR_AGENT,
                     actorIdentifier: $agent->public_id,
                     action: 'local_agent.payload_truncated',
-                    metadata: ['content_length' => $contentLength, 'path' => $request->path()],
+                    metadata: array_merge(['path' => $request->path()], $diagnostics),
                     ipAddress: $request->ip(),
                 );
 
-                return response()->json([
+                return response()->json(array_merge([
                     'message' => 'Request body was empty despite non-zero Content-Length; check server post_max_size / upload limits.',
-                ], 413);
+                ], $diagnostics), 413);
+            }
+
+            if ($contentLength > 0 && $totalBytes < $contentLength) {
+                @unlink($tempFile);
+                $diagnostics = $this->uploadLimitDiagnostics($contentLength, $totalBytes);
+                AuditLogEntry::record(
+                    actorType: AuditLogEntry::ACTOR_AGENT,
+                    actorIdentifier: $agent->public_id,
+                    action: 'local_agent.payload_truncated',
+                    metadata: array_merge(['path' => $request->path()], $diagnostics),
+                    ipAddress: $request->ip(),
+                );
+
+                return response()->json(array_merge([
+                    'message' => 'Request body was truncated before reaching the Hub; check server post_max_size / client_max_body_size / upload limits.',
+                ], $diagnostics), 413);
             }
 
             $valid = $this->signer->verifyWithBodyHash(
@@ -128,17 +155,18 @@ class VerifyLocalAgentRequestSignature
             $rawBody = $request->getContent();
             $contentLength = (int) $request->header('Content-Length', 0);
             if ($contentLength > 0 && $rawBody === '') {
+                $diagnostics = $this->uploadLimitDiagnostics($contentLength, 0);
                 AuditLogEntry::record(
                     actorType: AuditLogEntry::ACTOR_AGENT,
                     actorIdentifier: $agent->public_id,
                     action: 'local_agent.payload_truncated',
-                    metadata: ['content_length' => $contentLength, 'path' => $request->path()],
+                    metadata: array_merge(['path' => $request->path()], $diagnostics),
                     ipAddress: $request->ip(),
                 );
 
-                return response()->json([
+                return response()->json(array_merge([
                     'message' => 'Request body was empty despite non-zero Content-Length; check server post_max_size / upload limits.',
-                ], 413);
+                ], $diagnostics), 413);
             }
             $valid = $this->signer->verify(
                 $request->method(),
@@ -202,5 +230,18 @@ class VerifyLocalAgentRequestSignature
         );
 
         return response()->json(['message' => 'Unauthorized'], 401);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function uploadLimitDiagnostics(int $contentLength, int $receivedBytes): array
+    {
+        return [
+            'content_length'      => $contentLength,
+            'received_bytes'      => $receivedBytes,
+            'post_max_size'       => (string) (ini_get('post_max_size') ?: 'unknown'),
+            'upload_max_filesize' => (string) (ini_get('upload_max_filesize') ?: 'unknown'),
+        ];
     }
 }

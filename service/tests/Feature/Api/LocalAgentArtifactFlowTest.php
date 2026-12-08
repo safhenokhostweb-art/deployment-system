@@ -449,6 +449,95 @@ class LocalAgentArtifactFlowTest extends TestCase
         $this->assertTrue(\Illuminate\Support\Facades\Storage::disk('artifacts')->exists($artifact->disk_path));
     }
 
+    public function test_content_upload_empty_body_with_nonzero_content_length_returns_413_diagnostics(): void
+    {
+        [$agent, $project] = $this->mappedAgentAndProject();
+        $content = $this->buildZipBytes(['index.php' => '<?php echo "ok";']);
+        $checksum = hash('sha256', $content);
+
+        $createBody = [
+            'project_key' => $project->project_key,
+            'commit_hash' => str_repeat('b', 40),
+            'branch' => 'main',
+            'checksum_sha256' => $checksum,
+            'size_bytes' => strlen($content),
+        ];
+        $createPath = '/api/local-agent/artifacts';
+        $artifactId = $this->postJson($createPath, $createBody, $this->headersFor($agent, 'POST', $createPath, json_encode($createBody)))
+            ->assertCreated()
+            ->json('artifact_id');
+
+        $contentPath = "/api/local-agent/artifacts/{$artifactId}/content";
+        $headers = $this->headersFor($agent, 'POST', $contentPath, '');
+
+        $response = $this->call('POST', $contentPath, [], [], [], array_merge(
+            $this->toRawServerVars($headers),
+            [
+                'CONTENT_TYPE' => 'application/octet-stream',
+                'CONTENT_LENGTH' => '1024',
+            ],
+        ), '');
+
+        $response->assertStatus(413)
+            ->assertJsonPath('message', 'Request body was empty despite non-zero Content-Length; check server post_max_size / upload limits.')
+            ->assertJsonPath('content_length', 1024)
+            ->assertJsonPath('received_bytes', 0)
+            ->assertJsonStructure(['post_max_size', 'upload_max_filesize']);
+    }
+
+    public function test_content_upload_truncated_body_returns_413_diagnostics(): void
+    {
+        [$agent, $project] = $this->mappedAgentAndProject();
+        $content = $this->buildZipBytes(['index.php' => '<?php echo "ok";']);
+        $checksum = hash('sha256', $content);
+
+        $createBody = [
+            'project_key' => $project->project_key,
+            'commit_hash' => str_repeat('c', 40),
+            'branch' => 'main',
+            'checksum_sha256' => $checksum,
+            'size_bytes' => strlen($content),
+        ];
+        $createPath = '/api/local-agent/artifacts';
+        $artifactId = $this->postJson($createPath, $createBody, $this->headersFor($agent, 'POST', $createPath, json_encode($createBody)))
+            ->assertCreated()
+            ->json('artifact_id');
+
+        $contentPath = "/api/local-agent/artifacts/{$artifactId}/content";
+        $partial = substr($content, 0, 10);
+        $headers = $this->headersFor($agent, 'POST', $contentPath, $partial);
+
+        $response = $this->call('POST', $contentPath, [], [], [], array_merge(
+            $this->toRawServerVars($headers),
+            [
+                'CONTENT_TYPE' => 'application/octet-stream',
+                'CONTENT_LENGTH' => (string) strlen($content),
+            ],
+        ), $partial);
+
+        $response->assertStatus(413)
+            ->assertJsonPath('content_length', strlen($content))
+            ->assertJsonPath('received_bytes', 10);
+    }
+
+    public function test_hub_upload_limits_are_configured_for_large_artifacts(): void
+    {
+        $userIniPath = base_path('public/.user.ini');
+        $this->assertFileExists($userIniPath);
+        $userIni = file_get_contents($userIniPath);
+        $this->assertIsString($userIni);
+        $this->assertStringContainsString('post_max_size = 256M', $userIni);
+        $this->assertStringContainsString('upload_max_filesize = 256M', $userIni);
+
+        $vhostPath = dirname(base_path()) . '/ops/nginx-diagnostics/deployment-system.vhost';
+        $this->assertFileExists($vhostPath);
+        $vhost = file_get_contents($vhostPath);
+        $this->assertIsString($vhost);
+        $this->assertStringContainsString('client_max_body_size 256M;', $vhost);
+        $this->assertStringContainsString('post_max_size=256M', $vhost);
+        $this->assertStringContainsString('upload_max_filesize=256M', $vhost);
+    }
+
     /**
      * @param array<string, string> $headers
      * @return array<string, string>
