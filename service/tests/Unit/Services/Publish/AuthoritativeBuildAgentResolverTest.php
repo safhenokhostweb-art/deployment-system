@@ -76,7 +76,10 @@ class AuthoritativeBuildAgentResolverTest extends TestCase
     public function test_stale_report_and_production_like_source_are_rejected(): void
     {
         [$staleProject, , $staleMapping] = $this->authoritativeProject();
-        $staleMapping->update(['workspace_inventory_received_at' => now()->subHour()]);
+        $staleMapping->update([
+            'workspace_inventory_received_at' => now()->subHour(),
+            'reported_at' => now()->subHour(),
+        ]);
         $this->assertResolverRejected($staleProject, 'stale');
 
         [$unsafeProject, , $unsafeMapping] = $this->authoritativeProject();
@@ -86,6 +89,31 @@ class AuthoritativeBuildAgentResolverTest extends TestCase
             'production_path' => '/var/www/customer-site',
         ]);
         $this->assertResolverRejected($unsafeProject, 'production-like');
+    }
+
+    public function test_fresh_heartbeat_state_allows_build_when_workspace_inventory_is_stale_or_missing(): void
+    {
+        [$staleInventoryProject, , $staleInventoryMapping] = $this->authoritativeProject();
+        $staleInventoryMapping->update([
+            'workspace_inventory_received_at' => now()->subHour(),
+            'reported_at' => now(),
+        ]);
+        $this->assertSame(
+            $staleInventoryMapping->id,
+            app(AuthoritativeBuildAgentResolver::class)->resolve($staleInventoryProject->fresh(), 'main')->id
+        );
+
+        [$missingInventoryProject, , $missingInventoryMapping] = $this->authoritativeProject();
+        $missingInventoryMapping->update([
+            'workspace_inventory_schema_version' => null,
+            'workspace_inventory_received_at' => null,
+            'workspace_inventory_scanned_at' => null,
+            'reported_at' => now(),
+        ]);
+        $this->assertSame(
+            $missingInventoryMapping->id,
+            app(AuthoritativeBuildAgentResolver::class)->resolve($missingInventoryProject->fresh(), 'main')->id
+        );
     }
 
     /** @return array{Project, LocalAgent, LocalProjectMapping} */

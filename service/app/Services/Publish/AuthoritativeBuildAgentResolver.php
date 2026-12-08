@@ -59,17 +59,26 @@ final class AuthoritativeBuildAgentResolver
         );
 
         // A production artifact must be built from fresh workspace evidence
-        // reported by the authoritative Agent. The workspace inventory report
-        // (workspace_inventory_received_at) is the authoritative "workspace report"
-        // — not the heartbeat's reported_at. Use the dedicated freshness config.
+        // reported by the authoritative Agent. Prefer the dedicated workspace
+        // inventory report (workspace_inventory_received_at), and safely fall
+        // back to the live 15s heartbeat project state (reported_at + matching
+        // branch/HEAD) when the agent is online — isolated exact-commit builds
+        // never read local working-tree content anyway.
         $maxAge = (int) config('deployment.artifact_workspace_report_max_age_seconds');
+        $cutoff = now()->subSeconds($maxAge);
         $workspaceReportReceivedAt = $mapping->workspace_inventory_received_at;
+        $hasFreshInventory = $mapping->hasReportedWorkspaceInventory()
+            && $workspaceReportReceivedAt !== null
+            && $workspaceReportReceivedAt->gte($cutoff);
+        $hasFreshHeartbeatState = $mapping->reported_at !== null
+            && $mapping->reported_at->gte($cutoff)
+            && $mapping->local_head_sha !== null
+            && $mapping->reported_branch === $mapping->effectiveBranch();
+
         abort_if(
-            !$mapping->hasReportedWorkspaceInventory()
-            || $workspaceReportReceivedAt === null
-            || $workspaceReportReceivedAt->lt(now()->subSeconds($maxAge)),
+            !$hasFreshInventory && !$hasFreshHeartbeatState,
             409,
-            'گزارش workspace عامل رسمی stale است (آخرین دریافت: ' . ($workspaceReportReceivedAt?->diffForHumans() ?? 'هرگز') . '؛ بیش از ' . $maxAge . ' ثانیه پیش); پیش از ساخت منتظر project sync و گزارش workspace بمانید.',
+            'گزارش workspace عامل رسمی stale است (آخرین دریافت: ' . ($workspaceReportReceivedAt?->diffForHumans() ?? ($mapping->reported_at?->diffForHumans() ?? 'هرگز')) . '؛ بیش از ' . $maxAge . ' ثانیه پیش); پیش از ساخت منتظر project sync و گزارش workspace بمانید.',
         );
 
         abort_if($mapping->local_head_sha === null || $mapping->reported_branch !== $mapping->effectiveBranch(), 409, 'عامل رسمی HEAD معتبر برای branch تنظیم‌شده گزارش نکرده است.');

@@ -341,12 +341,18 @@ do {
     }
 
     try {
-        // A reload_config job claimed this cycle only takes effect
-        // starting next cycle's shouldSync() check — same deferred
-        // timing as every other control action here (e.g. `restart`
-        // itself doesn't exit until this same call returns).
-        if (pollAndHandleControl($client, $git, $config, $projects, $configPath, $logger)) {
-            $reloadRequested = true;
+        if (pollAndHandleControl($client, $git, $config, $projects, $configPath, $logger, $lastReportedWorkspaceInventory)) {
+            $syncResult = syncProjectConfig($client, $cache, $projectConfigResolver, $logger, $legacyProjects);
+            $projects = $syncResult['projects'];
+            $sourceWorkspaceManager->reconcile($projects);
+            $lastSyncedAt = time();
+            if ($syncResult['synced']) {
+                $knownConfigVersion = $syncResult['config_version'];
+                $lastReportedWorkspaceInventory = [];
+            }
+            $workspaceInventoryReporter->poll($projects, $lastReportedWorkspaceInventory);
+        } elseif ($lastReportedWorkspaceInventory === [] && $projects !== []) {
+            $workspaceInventoryReporter->poll($projects, $lastReportedWorkspaceInventory);
         }
     } catch (\Throwable $e) {
         $logger->error('Unhandled error during control-job poll cycle: ' . $e->getMessage());
@@ -736,7 +742,7 @@ function pollAndDetectChanges(Client $client, GitManager $git, array $projects, 
  *     way to reach this process, so clicking "Force Config Reload" in
  *     the Hub (which queues exactly this job) *is* the manual command.
  */
-function pollAndHandleControl(Client $client, GitManager $git, array $config, array $projects, string $configPath, Logger $logger): bool
+function pollAndHandleControl(Client $client, GitManager $git, array $config, array $projects, string $configPath, Logger $logger, array &$lastReportedWorkspaceInventory): bool
 {
     $response = $client->request('GET', '/api/local-agent/control-jobs/next');
 
@@ -772,10 +778,18 @@ function pollAndHandleControl(Client $client, GitManager $git, array $config, ar
         }
 
         if ($job['action'] === 'reload_config') {
-            $logger->info("Control job {$job['id']}: configuration reload requested — resynchronizing on the next cycle");
+            $logger->info("Control job {$job['id']}: configuration reload requested — resynchronizing immediately");
             $client->request('POST', $reportPath, ['status' => 'succeeded', 'output' => 'Project configuration will be resynchronized now.']);
 
             return true;
+        }
+
+        if ($job['action'] === 'trigger_workspace_inventory') {
+            $logger->info("Control job {$job['id']}: workspace inventory report trigger requested — forcing immediate report");
+            $client->request('POST', $reportPath, ['status' => 'succeeded', 'output' => 'Workspace inventory report will be sent now.']);
+            $lastReportedWorkspaceInventory = [];
+
+            return false;
         }
 
         if ($job['action'] === 'upgrade') {

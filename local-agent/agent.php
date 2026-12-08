@@ -347,12 +347,18 @@ do {
     }
 
     try {
-        // A reload_config job claimed this cycle only takes effect
-        // starting next cycle's shouldSync() check — same deferred
-        // timing as every other control action here (e.g. `restart`
-        // itself doesn't exit until this same call returns).
         if (pollAndHandleControl($client, $git, $config, $projects, $configPath, $logger, $lastReportedWorkspaceInventory)) {
-            $reloadRequested = true;
+            $syncResult = syncProjectConfig($client, $cache, $projectConfigResolver, $logger, $legacyProjects);
+            $projects = $syncResult['projects'];
+            $sourceWorkspaceManager->reconcile($projects);
+            $lastSyncedAt = time();
+            if ($syncResult['synced']) {
+                $knownConfigVersion = $syncResult['config_version'];
+                $lastReportedWorkspaceInventory = [];
+            }
+            $workspaceInventoryReporter->poll($projects, $lastReportedWorkspaceInventory);
+        } elseif ($lastReportedWorkspaceInventory === [] && $projects !== []) {
+            $workspaceInventoryReporter->poll($projects, $lastReportedWorkspaceInventory);
         }
     } catch (\Throwable $e) {
         $logger->error('Unhandled error during control-job poll cycle: ' . $e->getMessage());
