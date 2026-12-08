@@ -76,7 +76,7 @@ class AuthoritativeBuildAgentResolverTest extends TestCase
     public function test_stale_report_and_production_like_source_are_rejected(): void
     {
         [$staleProject, , $staleMapping] = $this->authoritativeProject();
-        $staleMapping->update(['reported_at' => now()->subHour()]);
+        $staleMapping->update(['workspace_inventory_received_at' => now()->subHour()]);
         $this->assertResolverRejected($staleProject, 'stale');
 
         [$unsafeProject, , $unsafeMapping] = $this->authoritativeProject();
@@ -113,6 +113,10 @@ class AuthoritativeBuildAgentResolverTest extends TestCase
             'remote_tracking_sha' => str_repeat('a', 40),
             'working_tree_dirty' => false,
             'reported_at' => now(),
+            'workspace_inventory_schema_version' => 1,
+            'workspace_inventory_received_at' => now(),
+            'workspace_inventory_scanned_at' => now(),
+            'workspace_inventory_snapshot_hash' => str_repeat('b', 64),
         ]);
     }
 

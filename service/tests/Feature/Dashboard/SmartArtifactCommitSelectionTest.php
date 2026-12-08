@@ -864,6 +864,10 @@ class SmartArtifactCommitSelectionTest extends TestCase
             'reported_branch' => 'main',
             'working_tree_dirty' => false,
             'reported_at' => now(),
+            'workspace_inventory_schema_version' => 1,
+            'workspace_inventory_received_at' => now(),
+            'workspace_inventory_scanned_at' => now(),
+            'workspace_inventory_snapshot_hash' => str_repeat('b', 64),
         ]);
         $project->update(['authoritative_build_local_agent_id' => $agent->id]);
 

@@ -57,7 +57,21 @@ final class AuthoritativeBuildAgentResolver
             409,
             'مسیر source workspace عامل رسمی خالی یا production-like است و قابل استفاده نیست.',
         );
-        abort_if($mapping->reported_at === null || $mapping->reported_at->lt(now()->subSeconds((int) config('deployment.artifact_workspace_report_max_age_seconds'))), 409, 'گزارش workspace عامل رسمی stale است؛ پیش از ساخت منتظر project sync بمانید.');
+
+        // A production artifact must be built from fresh workspace evidence
+        // reported by the authoritative Agent. The workspace inventory report
+        // (workspace_inventory_received_at) is the authoritative "workspace report"
+        // — not the heartbeat's reported_at. Use the dedicated freshness config.
+        $maxAge = (int) config('deployment.artifact_workspace_report_max_age_seconds');
+        $workspaceReportReceivedAt = $mapping->workspace_inventory_received_at;
+        abort_if(
+            !$mapping->hasReportedWorkspaceInventory()
+            || $workspaceReportReceivedAt === null
+            || $workspaceReportReceivedAt->lt(now()->subSeconds($maxAge)),
+            409,
+            'گزارش workspace عامل رسمی stale است (آخرین دریافت: ' . ($workspaceReportReceivedAt?->diffForHumans() ?? 'هرگز') . '؛ بیش از ' . $maxAge . ' ثانیه پیش); پیش از ساخت منتظر project sync و گزارش workspace بمانید.',
+        );
+
         abort_if($mapping->local_head_sha === null || $mapping->reported_branch !== $mapping->effectiveBranch(), 409, 'عامل رسمی HEAD معتبر برای branch تنظیم‌شده گزارش نکرده است.');
 
         // Root-cause fix: an exact-commit Artifact build (WorkspaceSourcePreparer::
