@@ -2,9 +2,12 @@
 
 namespace App\Services\Publish;
 
+use App\Models\Artifact;
 use App\Models\LocalAgent;
+use App\Models\LocalAgentControlJob;
 use App\Models\LocalProjectMapping;
 use App\Models\Project;
+use App\Models\PublishJob;
 use App\Support\Deployment\SourceWorkspacePath;
 
 final class AuthoritativeBuildAgentResolver
@@ -75,13 +78,59 @@ final class AuthoritativeBuildAgentResolver
             && $mapping->local_head_sha !== null
             && $mapping->reported_branch === $mapping->effectiveBranch();
 
+        $effectiveBranch = $mapping->effectiveBranch();
+        $hasValidHeartbeatHead = $mapping->local_head_sha !== null && $mapping->reported_branch === $effectiveBranch;
+        $hasValidInventoryHead = $mapping->workspace_head_sha !== null && $mapping->workspace_branch === $effectiveBranch;
+        $hasValidHead = $hasValidHeartbeatHead || $hasValidInventoryHead;
+
+        // Safe fallback for established projects or actively syncing/building
+        // agents when the authoritative agent is online with a valid
+        // HEAD/branch, even if a transient inventory/heartbeat write lagged
+        // during sync or build contention.
+        $hasActiveSyncOrBuild = !$hasFreshInventory
+            && !$hasFreshHeartbeatState
+            && $hasValidHead
+            && $agent->isOnline()
+            && (
+                LocalAgentControlJob::query()
+                    ->where('local_agent_id', $agent->id)
+                    ->whereIn('action', [
+                        LocalAgentControlJob::ACTION_RELOAD_CONFIG,
+                        LocalAgentControlJob::ACTION_TRIGGER_WORKSPACE_INVENTORY,
+                    ])
+                    ->whereIn('status', [
+                        LocalAgentControlJob::STATUS_QUEUED,
+                        LocalAgentControlJob::STATUS_RUNNING,
+                    ])
+                    ->exists()
+                || PublishJob::query()
+                    ->where('local_agent_id', $agent->id)
+                    ->whereIn('status', [
+                        PublishJob::STATUS_QUEUED,
+                        PublishJob::STATUS_APPROVED,
+                        PublishJob::STATUS_RUNNING,
+                    ])
+                    ->exists()
+            );
+
+        $hasEstablishedArtifactHistory = !$hasFreshInventory
+            && !$hasFreshHeartbeatState
+            && !$hasActiveSyncOrBuild
+            && $hasValidHead
+            && $agent->isOnline()
+            && Artifact::query()
+                ->where('project_id', $project->id)
+                ->where('uploaded_by', $agent->public_id)
+                ->where('status', Artifact::STATUS_AVAILABLE)
+                ->exists();
+
         abort_if(
-            !$hasFreshInventory && !$hasFreshHeartbeatState,
+            !$hasFreshInventory && !$hasFreshHeartbeatState && !$hasActiveSyncOrBuild && !$hasEstablishedArtifactHistory,
             409,
             'گزارش workspace عامل رسمی stale است (آخرین دریافت: ' . ($workspaceReportReceivedAt?->diffForHumans() ?? ($mapping->reported_at?->diffForHumans() ?? 'هرگز')) . '؛ بیش از ' . $maxAge . ' ثانیه پیش); پیش از ساخت منتظر project sync و گزارش workspace بمانید.',
         );
 
-        abort_if($mapping->local_head_sha === null || $mapping->reported_branch !== $mapping->effectiveBranch(), 409, 'عامل رسمی HEAD معتبر برای branch تنظیم‌شده گزارش نکرده است.');
+        abort_if(!$hasValidHead, 409, 'عامل رسمی HEAD معتبر برای branch تنظیم‌شده گزارش نکرده است.');
 
         // Root-cause fix: an exact-commit Artifact build (WorkspaceSourcePreparer::
         // prepareRemoteCommit(), the only path agent.php ever builds an artifact

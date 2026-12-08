@@ -44,11 +44,18 @@ return [
             // of 60000ms made a blocked writer wait long enough for the CDN
             // upstream to time out (504). WAL keeps readers/writers
             // independent and commits short; a 5000ms busy_timeout fails fast
-            // instead of hanging into a 504. transaction_mode stays DEFERRED.
+            // instead of hanging into a 504.
             'busy_timeout' => 5000,
             'journal_mode' => 'wal',
             'synchronous' => null,
-            'transaction_mode' => 'DEFERRED',
+            // Root-cause fix (intermittent "database is locked" 5xx on agent
+            // poll/claim): DEFERRED transactions acquire a shared lock first
+            // and upgrade on the first write; if another connection commits
+            // between the read and the write, SQLite rejects the upgrade with
+            // SQLITE_BUSY immediately and busy_timeout is bypassed. IMMEDIATE
+            // takes the write lock at BEGIN, so contention waits through
+            // busy_timeout as intended instead of failing the request.
+            'transaction_mode' => env('DB_TRANSACTION_MODE', 'IMMEDIATE'),
         ],
 
         'mysql' => [

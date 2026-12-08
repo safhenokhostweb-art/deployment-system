@@ -255,6 +255,15 @@ check(
     $passCount,
 );
 
+$allocatedTemp = Executor::allocateTempFile('da-test-');
+check('Executor::allocateTempFile returns a writable file path', is_string($allocatedTemp) && is_file($allocatedTemp) && is_writable($allocatedTemp), $failures, $passCount);
+if (is_string($allocatedTemp) && is_file($allocatedTemp)) {
+    @unlink($allocatedTemp);
+}
+
+$missingCwdResult = (new Executor())->run('echo fallback-cwd-ok', sys_get_temp_dir() . '/non-existent-workdir-' . bin2hex(random_bytes(4)), 10);
+check('Executor::run succeeds even when workingDirectory is missing (e.g. PrivateTmp vanish)', $missingCwdResult['exitCode'] === 0 && str_contains($missingCwdResult['output'], 'fallback-cwd-ok'), $failures, $passCount);
+
 echo "\n";
 foreach ($failures as $failure) {
     echo "FAIL: {$failure}\n";

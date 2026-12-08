@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace DeploymentAgent;
 
+if (!class_exists(Executor::class, false)) {
+    require_once __DIR__ . '/Executor.php';
+}
+
 /**
  * Root-cause fix (customer-site production deploys failing because the
  * production server cannot reach github.com directly — direct connect
@@ -67,7 +71,12 @@ final class ArtifactManager
      */
     public function prepare(array $artifactDescriptor, string $workingDirectory, array $preservePaths, array $persistentPaths = [], ?string $persistentRoot = null, ?callable $onTick = null, ?string $phpBinary = null): array
     {
-        $tempArchivePath = tempnam(sys_get_temp_dir(), 'da-artifact-') . '.zip';
+        $tempBase = Executor::allocateTempFile('da-artifact-', $workingDirectory);
+        if ($tempBase === false) {
+            return ['status' => 'failed', 'stagingPath' => null, 'message' => 'Could not allocate a temporary file for artifact download.', 'failureCode' => 'artifact_download_failed'];
+        }
+        $tempArchivePath = $tempBase . '.zip';
+        @unlink($tempBase);
         @unlink($tempArchivePath);
 
         $downloadResult = $this->client->downloadToFile("/api/agent/artifacts/{$artifactDescriptor['public_id']}/download", $tempArchivePath);

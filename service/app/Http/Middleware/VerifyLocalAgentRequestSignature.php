@@ -7,6 +7,7 @@ use App\Models\LocalAgent;
 use App\Models\LocalAgentRequestNonce;
 use App\Services\Security\AgentCredentialService;
 use App\Services\Security\RequestSigner;
+use App\Support\Database\ConcurrencyRetry;
 use Closure;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
@@ -215,10 +216,12 @@ class VerifyLocalAgentRequestSignature
     private function consumeNonce(int $localAgentId, string $nonce): bool
     {
         try {
-            LocalAgentRequestNonce::create([
-                'local_agent_id' => $localAgentId,
-                'nonce' => $nonce,
-            ]);
+            ConcurrencyRetry::run(function () use ($localAgentId, $nonce): void {
+                LocalAgentRequestNonce::create([
+                    'local_agent_id' => $localAgentId,
+                    'nonce' => $nonce,
+                ]);
+            });
 
             return true;
         } catch (QueryException) {

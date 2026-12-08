@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace DeploymentAgent;
 
+if (!class_exists(Executor::class, false)) {
+    require_once __DIR__ . '/Executor.php';
+}
+
 /**
  * Root-cause fix (Deployment #184 — no channel from the Hub to the
  * Server Agent runtime at all): downloads, verifies, stages, and
@@ -59,7 +63,12 @@ final class SelfUpgradeManager
             throw new \RuntimeException('The Hub supplied an incomplete or invalid Server Agent upgrade job.');
         }
 
-        $zipPath = tempnam(sys_get_temp_dir(), 'server-agent-package-') . '.zip';
+        $zipBase = Executor::allocateTempFile('server-agent-package-', $installDir);
+        if ($zipBase === false) {
+            throw new \RuntimeException('Could not allocate a temporary file for the Server Agent upgrade package.');
+        }
+        $zipPath = $zipBase . '.zip';
+        @unlink($zipBase);
 
         try {
             $download = $this->client->downloadToFile("/api/agent/server-agent-packages/{$packageId}/download", $zipPath);

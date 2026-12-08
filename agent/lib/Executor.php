@@ -135,10 +135,12 @@ final class Executor
      */
     private function execute(string|array $command, string $workingDirectory, int $timeoutSeconds, ?array $env, ?callable $onTick): array
     {
-        $stdoutPath = tempnam(sys_get_temp_dir(), 'da-out-');
-        $stderrPath = tempnam(sys_get_temp_dir(), 'da-err-');
+        $stdoutPath = self::allocateTempFile('da-out-', $workingDirectory);
+        $stderrPath = self::allocateTempFile('da-err-', $workingDirectory);
 
         if ($stdoutPath === false || $stderrPath === false) {
+            self::cleanup($stdoutPath, $stderrPath);
+
             return [
                 'exitCode' => 255,
                 'output' => 'Could not allocate a temp file for command output.',
@@ -147,79 +149,81 @@ final class Executor
             ];
         }
 
-        $descriptorSpec = [
-            0 => ['pipe', 'r'],
-            1 => ['file', $stdoutPath, 'w'],
-            2 => ['file', $stderrPath, 'w'],
-        ];
+        try {
+            $descriptorSpec = [
+                0 => ['pipe', 'r'],
+                1 => ['file', $stdoutPath, 'w'],
+                2 => ['file', $stderrPath, 'w'],
+            ];
 
-        $commandLabel = is_array($command) ? implode(' ', $command) : $command;
-        $start = microtime(true);
-        $process = proc_open($command, $descriptorSpec, $pipes, $workingDirectory, $env);
+            $commandLabel = is_array($command) ? implode(' ', $command) : $command;
+            $effectiveWorkingDirectory = is_dir($workingDirectory) ? $workingDirectory : dirname($stdoutPath);
+            $start = microtime(true);
+            $process = proc_open($command, $descriptorSpec, $pipes, $effectiveWorkingDirectory, $env);
 
-        if (!is_resource($process)) {
-            self::cleanup($stdoutPath, $stderrPath);
+            if (!is_resource($process)) {
+                return [
+                    'exitCode' => 255,
+                    'output' => "Failed to start process for command: {$commandLabel}",
+                    'timedOut' => false,
+                    'durationMs' => 0,
+                ];
+            }
+
+            fclose($pipes[0]);
+
+            $timedOut = false;
+            $deadline = microtime(true) + $timeoutSeconds;
+            $lastTick = microtime(true);
+
+            while (true) {
+                $status = proc_get_status($process);
+
+                if (!$status['running']) {
+                    break;
+                }
+
+                if (microtime(true) > $deadline) {
+                    $timedOut = true;
+                    proc_terminate($process, 15);
+                    usleep(200000);
+                    proc_terminate($process, 9);
+                    break;
+                }
+
+                if ($onTick !== null && (microtime(true) - $lastTick) >= self::TICK_INTERVAL_SECONDS) {
+                    $lastTick = microtime(true);
+                    try {
+                        $onTick();
+                    } catch (\Throwable) {
+                        // A heartbeat/tick failure must never abort the command
+                        // it's only supervising — the lease simply won't be
+                        // renewed this cycle, and the next tick (or the step's
+                        // own completion) tries again.
+                    }
+                }
+
+                usleep(150000);
+            }
+
+            $exitCode = $timedOut ? 124 : proc_close($process);
+            $durationMs = (int) round((microtime(true) - $start) * 1000);
+
+            $output = self::readCapped($stdoutPath) . self::readCapped($stderrPath);
+
+            if ($timedOut) {
+                $output .= "\n[agent] step exceeded {$timeoutSeconds}s timeout and was terminated\n";
+            }
 
             return [
-                'exitCode' => 255,
-                'output' => "Failed to start process for command: {$commandLabel}",
-                'timedOut' => false,
-                'durationMs' => 0,
+                'exitCode' => $exitCode,
+                'output' => $output,
+                'timedOut' => $timedOut,
+                'durationMs' => $durationMs,
             ];
+        } finally {
+            self::cleanup($stdoutPath, $stderrPath);
         }
-
-        fclose($pipes[0]);
-
-        $timedOut = false;
-        $deadline = microtime(true) + $timeoutSeconds;
-        $lastTick = microtime(true);
-
-        while (true) {
-            $status = proc_get_status($process);
-
-            if (!$status['running']) {
-                break;
-            }
-
-            if (microtime(true) > $deadline) {
-                $timedOut = true;
-                proc_terminate($process, 15);
-                usleep(200000);
-                proc_terminate($process, 9);
-                break;
-            }
-
-            if ($onTick !== null && (microtime(true) - $lastTick) >= self::TICK_INTERVAL_SECONDS) {
-                $lastTick = microtime(true);
-                try {
-                    $onTick();
-                } catch (\Throwable) {
-                    // A heartbeat/tick failure must never abort the command
-                    // it's only supervising — the lease simply won't be
-                    // renewed this cycle, and the next tick (or the step's
-                    // own completion) tries again.
-                }
-            }
-
-            usleep(150000);
-        }
-
-        $exitCode = $timedOut ? 124 : proc_close($process);
-        $durationMs = (int) round((microtime(true) - $start) * 1000);
-
-        $output = self::readCapped($stdoutPath) . self::readCapped($stderrPath);
-        self::cleanup($stdoutPath, $stderrPath);
-
-        if ($timedOut) {
-            $output .= "\n[agent] step exceeded {$timeoutSeconds}s timeout and was terminated\n";
-        }
-
-        return [
-            'exitCode' => $exitCode,
-            'output' => $output,
-            'timedOut' => $timedOut,
-            'durationMs' => $durationMs,
-        ];
     }
 
     /**
@@ -243,9 +247,58 @@ final class Executor
         return (string) $partial . "\n[agent] output truncated at " . self::MAX_OUTPUT_BYTES . " bytes\n";
     }
 
-    private static function cleanup(string $stdoutPath, string $stderrPath): void
+    /**
+     * Allocate a writable temp file with PrivateTmp/tmpfiles-clean resilience.
+     * Falls back to the agent's own storage/tmp, /var/lib/deployment-agent/tmp,
+     * and the working directory when sys_get_temp_dir() is unavailable.
+     */
+    public static function allocateTempFile(string $prefix, ?string $workingDirectory = null): string|false
     {
-        @unlink($stdoutPath);
-        @unlink($stderrPath);
+        $candidates = [
+            sys_get_temp_dir(),
+            dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'tmp',
+            '/var/lib/deployment-agent/tmp',
+        ];
+        if (is_string($workingDirectory) && $workingDirectory !== '') {
+            $candidates[] = rtrim($workingDirectory, '/\\') . DIRECTORY_SEPARATOR . '.da-tmp';
+        }
+
+        foreach ($candidates as $dir) {
+            if (!is_string($dir) || $dir === '') {
+                continue;
+            }
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0750, true);
+            }
+            if (!is_dir($dir) || !is_writable($dir)) {
+                continue;
+            }
+            $path = @tempnam($dir, $prefix);
+            if ($path !== false) {
+                return $path;
+            }
+            try {
+                $manual = rtrim($dir, '/\\') . DIRECTORY_SEPARATOR . $prefix . bin2hex(random_bytes(8));
+                $handle = @fopen($manual, 'xb');
+                if (is_resource($handle)) {
+                    fclose($handle);
+
+                    return $manual;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        return false;
+    }
+
+    private static function cleanup(string|false $stdoutPath, string|false $stderrPath): void
+    {
+        if (is_string($stdoutPath) && $stdoutPath !== '') {
+            @unlink($stdoutPath);
+        }
+        if (is_string($stderrPath) && $stderrPath !== '') {
+            @unlink($stderrPath);
+        }
     }
 }

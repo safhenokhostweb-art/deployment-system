@@ -8,6 +8,7 @@ use App\Models\AuditLogEntry;
 use App\Models\Server;
 use App\Services\Security\AgentCredentialService;
 use App\Services\Security\RequestSigner;
+use App\Support\Database\ConcurrencyRetry;
 use Closure;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
@@ -173,11 +174,13 @@ class VerifyAgentRequestSignature
     private function consumeNonce(int $serverId, ?int $agentId, string $nonce): bool
     {
         try {
-            AgentRequestNonce::create([
-                'server_id' => $serverId,
-                'agent_id' => $agentId,
-                'nonce' => $nonce,
-            ]);
+            ConcurrencyRetry::run(function () use ($serverId, $agentId, $nonce): void {
+                AgentRequestNonce::create([
+                    'server_id' => $serverId,
+                    'agent_id' => $agentId,
+                    'nonce' => $nonce,
+                ]);
+            });
 
             return true;
         } catch (QueryException) {

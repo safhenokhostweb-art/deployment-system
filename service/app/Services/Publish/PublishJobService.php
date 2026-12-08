@@ -18,6 +18,7 @@ use App\Services\Deployment\DeploymentDispatcher;
 use App\Services\Releases\ReleaseEvidenceService;
 use App\Services\Releases\ReleaseOrchestrator;
 use App\Services\Security\SecretRedactor;
+use App\Support\Database\ConcurrencyRetry;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
@@ -95,7 +96,7 @@ class PublishJobService
         $activeBuildKey = "artifact:{$project->id}:{$commitHash}";
 
         try {
-            $job = DB::transaction(function () use ($localAgent, $project, $commitHash, $branch, $requestedBy, $release, $activeBuildKey): PublishJob {
+            $job = ConcurrencyRetry::transaction(function () use ($localAgent, $project, $commitHash, $branch, $requestedBy, $release, $activeBuildKey): PublishJob {
             $release = Release::query()->lockForUpdate()->find($release->id);
             abort_unless($release !== null, 409, 'Artifact build Release no longer exists.');
             $this->assertArtifactBuildRelease($release, $project, $commitHash, $branch);
@@ -236,7 +237,7 @@ class PublishJobService
      */
     public function claimNext(LocalAgent $localAgent): ?PublishJob
     {
-        return DB::transaction(function () use ($localAgent) {
+        return ConcurrencyRetry::transaction(function () use ($localAgent) {
             $candidates = PublishJob::query()
                 ->where('local_agent_id', $localAgent->id)
                 ->whereIn('status', [PublishJob::STATUS_QUEUED, PublishJob::STATUS_APPROVED])
@@ -483,7 +484,7 @@ class PublishJobService
 
     public function refreshNoSourceChangeReviewEvidence(PublishJob $job, string $refreshedBy): PublishJob
     {
-        return DB::transaction(function () use ($job, $refreshedBy) {
+        return ConcurrencyRetry::transaction(function () use ($job, $refreshedBy) {
             $job = PublishJob::query()->lockForUpdate()->findOrFail($job->id);
             abort_unless($job->action === PublishJob::ACTION_STATUS_CHECK, 422, 'Only a status_check job can refresh review evidence.');
             abort_unless($job->status === PublishJob::STATUS_AWAITING_APPROVAL, 409, 'Only an awaiting-approval job can refresh review evidence.');
@@ -793,7 +794,7 @@ class PublishJobService
             return;
         }
 
-        $result = DB::transaction(function () use ($job) {
+        $result = ConcurrencyRetry::transaction(function () use ($job) {
             $locked = PublishJob::query()->lockForUpdate()->find($job->id);
 
             if ($locked === null

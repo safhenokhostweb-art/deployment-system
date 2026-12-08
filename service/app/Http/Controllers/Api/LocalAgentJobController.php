@@ -12,6 +12,7 @@ use App\Services\Publish\ArtifactDependencySnapshotService;
 use App\Services\Publish\LocalAgentControlJobService;
 use App\Services\Releases\ReleaseEvidenceService;
 use App\Support\Deployment\ArtifactDependencyPolicy;
+use App\Support\Database\ConcurrencyRetry;
 use Illuminate\Http\Request;
 use Throwable;
 
@@ -78,41 +79,43 @@ class LocalAgentJobController extends Controller
             }
         }
 
-        $agent->forceFill([
-            'hostname' => $validated['hostname'] ?? $agent->hostname,
-            'operating_system' => $validated['operating_system'] ?? $agent->operating_system,
-            'capabilities' => $validated['capabilities'] ?? $agent->capabilities,
-            'agent_version' => $validated['agent_version'] ?? $agent->agent_version,
-        ])->save();
+        ConcurrencyRetry::transaction(function () use ($agent, $validated, $storedSnapshot, &$snapshotStatus): void {
+            $agent->forceFill([
+                'hostname' => $validated['hostname'] ?? $agent->hostname,
+                'operating_system' => $validated['operating_system'] ?? $agent->operating_system,
+                'capabilities' => $validated['capabilities'] ?? $agent->capabilities,
+                'agent_version' => $validated['agent_version'] ?? $agent->agent_version,
+            ])->save();
 
-        // Persist the latest valid runtime snapshot only when the agent
-        // actually sent one. Older heartbeats (no runtime_snapshot field)
-        // leave the column untouched -- they are legacy, not evidence of
-        // "no snapshot ever existed".
-       if ($storedSnapshot !== null) {
-            abort_unless($this->storeRuntimeSnapshot($agent, $storedSnapshot), 409, 'Runtime snapshot is stale, invalid or replayed.');
-       }
+            // Persist the latest valid runtime snapshot only when the agent
+            // actually sent one. Older heartbeats (no runtime_snapshot field)
+            // leave the column untouched -- they are legacy, not evidence of
+            // "no snapshot ever existed".
+            if ($storedSnapshot !== null) {
+                abort_unless($this->storeRuntimeSnapshot($agent, $storedSnapshot), 409, 'Runtime snapshot is stale, invalid or replayed.');
+            }
 
-        // An upgrade is not complete when files are merely activated. The
-        // first authenticated heartbeat from the restarted process is the
-        // authoritative version proof and the only success transition.
-        $this->controlJobs->verifyUpgradeHeartbeat($agent, $validated['agent_version'] ?? null);
+            // An upgrade is not complete when files are merely activated. The
+            // first authenticated heartbeat from the restarted process is the
+            // authoritative version proof and the only success transition.
+            $this->controlJobs->verifyUpgradeHeartbeat($agent, $validated['agent_version'] ?? null);
 
-        foreach ($validated['project_states'] ?? [] as $state) {
-            $mapping = LocalProjectMapping::query()
-                ->where('local_agent_id', $agent->id)
-                ->whereHas('project', fn ($query) => $query->where('project_key', $state['project_key']))
-                ->first();
-            abort_if($mapping === null, 422, 'Heartbeat reported a project that is not mapped to this Local Agent.');
+            foreach ($validated['project_states'] ?? [] as $state) {
+                $mapping = LocalProjectMapping::query()
+                    ->where('local_agent_id', $agent->id)
+                    ->whereHas('project', fn ($query) => $query->where('project_key', $state['project_key']))
+                    ->first();
+                abort_if($mapping === null, 422, 'Heartbeat reported a project that is not mapped to this Local Agent.');
 
-            $mapping->update([
-                'local_head_sha' => $state['local_head_sha'] ?? null,
-                'reported_branch' => $state['branch'] ?? null,
-                'working_tree_dirty' => $state['working_tree_dirty'],
-                'remote_tracking_sha' => $state['remote_tracking_sha'] ?? null,
-                'reported_at' => now(),
-            ]);
-        }
+                $mapping->update([
+                    'local_head_sha' => $state['local_head_sha'] ?? null,
+                    'reported_branch' => $state['branch'] ?? null,
+                    'working_tree_dirty' => $state['working_tree_dirty'],
+                    'remote_tracking_sha' => $state['remote_tracking_sha'] ?? null,
+                    'reported_at' => now(),
+                ]);
+            }
+        });
 
         // Phase 5.3: check-and-notify only — the agent decides for itself
         // whether to log this, nothing here ever triggers a download.
@@ -147,7 +150,7 @@ class LocalAgentJobController extends Controller
             || $age > (int) config('deployment.runtime_snapshot_freshness_seconds', 300)) {
             return false;
         }
-        return $agent->getConnection()->transaction(function () use ($agent, $contract, $sequence): bool {
+        return ConcurrencyRetry::transaction(function () use ($agent, $contract, $sequence): bool {
             return $agent->newQuery()->whereKey($agent->getKey())
                 ->where(function ($query) use ($sequence): void {
                     $query->whereNull('runtime_snapshot_sequence')

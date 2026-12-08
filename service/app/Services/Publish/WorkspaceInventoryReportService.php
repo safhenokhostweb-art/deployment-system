@@ -4,6 +4,7 @@ namespace App\Services\Publish;
 
 use App\Models\LocalAgent;
 use App\Models\LocalProjectMapping;
+use App\Support\Database\ConcurrencyRetry;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -46,7 +47,7 @@ class WorkspaceInventoryReportService
         $newScannedAt = Carbon::parse($validated['scanned_at']);
         $files = $this->normalizeFiles($validated['files']);
 
-        return DB::transaction(function () use ($mapping, $validated, $newScannedAt, $files) {
+        return ConcurrencyRetry::transaction(function () use ($mapping, $validated, $newScannedAt, $files) {
             // lockForUpdate() makes the read-compare-write below atomic
             // against a concurrent report for the same mapping — required
             // so "reject the older of two racing reports" can't itself

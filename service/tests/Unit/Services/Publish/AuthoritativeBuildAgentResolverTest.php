@@ -3,6 +3,7 @@
 namespace Tests\Unit\Services\Publish;
 
 use App\Models\LocalAgent;
+use App\Models\LocalAgentControlJob;
 use App\Models\LocalProjectMapping;
 use App\Models\Project;
 use App\Services\Publish\AuthoritativeBuildAgentResolver;
@@ -113,6 +114,84 @@ class AuthoritativeBuildAgentResolverTest extends TestCase
         $this->assertSame(
             $missingInventoryMapping->id,
             app(AuthoritativeBuildAgentResolver::class)->resolve($missingInventoryProject->fresh(), 'main')->id
+        );
+    }
+
+    public function test_established_project_with_online_agent_and_valid_head_survives_stale_reports(): void
+    {
+        [$project, $agent, $mapping] = $this->authoritativeProject();
+        \App\Models\Artifact::factory()->physicallyAvailable('ok')->create([
+            'project_id' => $project->id,
+            'uploaded_by' => $agent->public_id,
+        ]);
+        $mapping->update([
+            'workspace_inventory_received_at' => now()->subHour(),
+            'reported_at' => now()->subHour(),
+        ]);
+
+        $this->assertSame(
+            $mapping->id,
+            app(AuthoritativeBuildAgentResolver::class)->resolve($project->fresh(), 'main')->id
+        );
+    }
+
+    public function test_online_agent_with_active_reload_config_and_valid_head_survives_stale_reports(): void
+    {
+        [$project, $agent, $mapping] = $this->authoritativeProject();
+        $mapping->update([
+            'workspace_inventory_received_at' => now()->subHour(),
+            'reported_at' => now()->subHour(),
+        ]);
+        LocalAgentControlJob::create([
+            'public_id' => 'ctrl-' . str_repeat('a', 12),
+            'local_agent_id' => $agent->id,
+            'action' => LocalAgentControlJob::ACTION_RELOAD_CONFIG,
+            'status' => LocalAgentControlJob::STATUS_QUEUED,
+        ]);
+
+        $this->assertSame(
+            $mapping->id,
+            app(AuthoritativeBuildAgentResolver::class)->resolve($project->fresh(), 'main')->id
+        );
+    }
+
+    public function test_established_project_with_inventory_head_survives_when_heartbeat_head_is_missing(): void
+    {
+        [$project, $agent, $mapping] = $this->authoritativeProject();
+        \App\Models\Artifact::factory()->physicallyAvailable('ok')->create([
+            'project_id' => $project->id,
+            'uploaded_by' => $agent->public_id,
+        ]);
+        $mapping->update([
+            'local_head_sha' => null,
+            'reported_branch' => null,
+            'reported_at' => now()->subHour(),
+            'workspace_head_sha' => str_repeat('f', 40),
+            'workspace_branch' => 'main',
+            'workspace_inventory_received_at' => now()->subHour(),
+        ]);
+
+        $this->assertSame(
+            $mapping->id,
+            app(AuthoritativeBuildAgentResolver::class)->resolve($project->fresh(), 'main')->id
+        );
+    }
+
+    public function test_fresh_workspace_inventory_head_satisfies_head_check_when_heartbeat_head_is_missing(): void
+    {
+        [$project, , $mapping] = $this->authoritativeProject();
+        $mapping->update([
+            'local_head_sha' => null,
+            'reported_branch' => null,
+            'reported_at' => null,
+            'workspace_head_sha' => str_repeat('e', 40),
+            'workspace_branch' => 'main',
+            'workspace_inventory_received_at' => now(),
+        ]);
+
+        $this->assertSame(
+            $mapping->id,
+            app(AuthoritativeBuildAgentResolver::class)->resolve($project->fresh(), 'main')->id
         );
     }
 
