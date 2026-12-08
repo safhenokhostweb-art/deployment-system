@@ -276,4 +276,35 @@ class ReleaseBackfillControllerTest extends TestCase
         $this->assertSame($originalSize, $artifact->size_bytes);
         $this->assertSame(Release::sole()->id, $artifact->release_id);
     }
+
+    public function test_backfill_can_repair_an_existing_exact_commit_release_stuck_in_artifact_building(): void
+    {
+        $project = $this->githubProject();
+        Release::create([
+            'project_id' => $project->id,
+            'commit_hash' => self::HEAD,
+            'branch' => 'main',
+            'status' => Release::STATUS_ARTIFACT_BUILDING,
+            'source' => 'github_webhook',
+            'readiness_policy' => Release::READINESS_POLICY_EXACT_COMMIT,
+            'source_received_at' => now(),
+        ]);
+        Artifact::factory()->physicallyAvailable()->create([
+            'project_id' => $project->id,
+            'commit_hash' => self::HEAD,
+            'branch' => 'main',
+            'status' => Artifact::STATUS_AVAILABLE,
+        ]);
+
+        $this->actingAs($this->admin())->post(route('projects.release-backfill.store', $project), [
+            'confirm' => '1',
+            'confirmed_checks' => ['tests_passed', 'lint_passed'],
+        ])->assertRedirect(route('projects.deploy-latest.show', $project));
+
+        $release = Release::sole();
+        $this->assertSame(Release::STATUS_READY, $release->status);
+        $this->assertTrue($release->metadata['release_ready']);
+        $this->assertSame('passed', $release->metadata['build_result']['status']);
+        $this->assertNotNull($release->ready_at);
+    }
 }

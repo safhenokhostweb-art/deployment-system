@@ -211,7 +211,7 @@ final class PublishJobHeartbeatWorker
             localAgentId: (string) $config['local_agent_id'],
             agentToken: (string) $config['agent_token'],
             signingSecret: (string) $config['signing_secret'],
-            timeoutSeconds: (int) ($config['request_timeout_seconds'] ?? 10),
+            timeoutSeconds: max(15, (int) ($config['request_timeout_seconds'] ?? 15)),
             logger: $logger,
         );
 
@@ -225,15 +225,28 @@ final class PublishJobHeartbeatWorker
 
         try {
             while (!is_file($stopPath) && self::processIsAlive($parentPid) !== false && microtime(true) < $deadline) {
-                try {
-                    $response = $client->request('POST', "/api/local-agent/publish-jobs/{$job}/heartbeat");
-                    if ($response['status'] === 200) {
-                        $logger->info("PublishJob {$job}: independent heartbeat succeeded.");
-                    } else {
-                        $logger->warn("PublishJob {$job}: independent heartbeat returned HTTP {$response['status']}.");
+                $succeeded = false;
+                for ($attempt = 1; $attempt <= 3; $attempt++) {
+                    if (is_file($stopPath) || self::processIsAlive($parentPid) === false) {
+                        break;
                     }
-                } catch (\Throwable $e) {
-                    $logger->warn("PublishJob {$job}: independent heartbeat failed: " . $e->getMessage());
+                    try {
+                        $response = $client->request('POST', "/api/local-agent/publish-jobs/{$job}/heartbeat");
+                        if ($response['status'] === 200) {
+                            $logger->info("PublishJob {$job}: independent heartbeat succeeded.");
+                            $succeeded = true;
+                            break;
+                        }
+                        $logger->warn("PublishJob {$job}: independent heartbeat returned HTTP {$response['status']} (attempt {$attempt}/3).");
+                    } catch (\Throwable $e) {
+                        $logger->warn("PublishJob {$job}: independent heartbeat failed (attempt {$attempt}/3): " . $e->getMessage());
+                    }
+                    if ($attempt < 3) {
+                        sleep(2);
+                    }
+                }
+                if (!$succeeded && !is_file($stopPath)) {
+                    $logger->warn("PublishJob {$job}: independent heartbeat cycle exhausted retries; will retry next interval.");
                 }
 
                 $until = microtime(true) + $interval;

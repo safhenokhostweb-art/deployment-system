@@ -193,13 +193,40 @@ class ReleaseOrchestrator
             // transition, never for a Release that was already READY.
             $wasReady = Release::query()->whereKey($release->id)->value('status') === Release::STATUS_READY;
 
-            $artifact = Artifact::query()
-                ->where('project_id', $release->project_id)
-                ->where('commit_hash', $release->commit_hash)
-                ->where('branch', $release->branch)
-                ->where('status', Artifact::STATUS_AVAILABLE)
-                ->lockForUpdate()
+            $evidenceJob = PublishJob::query()
+                ->where('release_id', $release->id)
+                ->where('action', PublishJob::ACTION_BUILD_ARTIFACT)
+                ->where('status', PublishJob::STATUS_SUCCEEDED)
+                ->whereNotNull('evidence_verified_at')
+                ->where('reviewed_head_sha', $release->commit_hash)
+                ->where('reviewed_branch', $release->branch)
+                ->latest('id')
                 ->first();
+
+            $artifact = null;
+            if ($evidenceJob !== null) {
+                $artifact = Artifact::query()
+                    ->where('project_id', $release->project_id)
+                    ->where('commit_hash', $release->commit_hash)
+                    ->where('branch', $release->branch)
+                    ->where('status', Artifact::STATUS_AVAILABLE)
+                    ->where('publish_job_id', $evidenceJob->id)
+                    ->where('semantic_status', 'verified')
+                    ->latest('id')
+                    ->lockForUpdate()
+                    ->first();
+            }
+
+            if ($artifact === null) {
+                $artifact = Artifact::query()
+                    ->where('project_id', $release->project_id)
+                    ->where('commit_hash', $release->commit_hash)
+                    ->where('branch', $release->branch)
+                    ->where('status', Artifact::STATUS_AVAILABLE)
+                    ->latest('id')
+                    ->lockForUpdate()
+                    ->first();
+            }
 
             if ($artifact !== null) {
                 $artifact->update(['release_id' => $release->id]);
@@ -213,14 +240,6 @@ class ReleaseOrchestrator
                 $metadata = is_array($release->metadata) ? $release->metadata : [];
                 $legacyFallback = $release->isLegacyFallbackEligible()
                     && ($metadata['release_ready'] ?? false) === true;
-                $evidenceJob = PublishJob::query()
-                    ->where('release_id', $release->id)
-                    ->where('action', PublishJob::ACTION_BUILD_ARTIFACT)
-                    ->where('status', PublishJob::STATUS_SUCCEEDED)
-                    ->whereNotNull('evidence_verified_at')
-                    ->where('reviewed_head_sha', $release->commit_hash)
-                    ->where('reviewed_branch', $release->branch)
-                    ->first();
                 $exactEvidenceReady = $evidenceJob !== null
                     && $artifact->publish_job_id === $evidenceJob->id
                     && $artifact->release_id === $release->id

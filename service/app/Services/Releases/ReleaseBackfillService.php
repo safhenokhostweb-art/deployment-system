@@ -83,11 +83,8 @@ final class ReleaseBackfillService
         if ($commit !== null && $artifact === null) {
             $missing[] = 'No physically valid Artifact exists yet for the exact remote commit.';
         }
-        if ($release !== null && ($release->metadata['release_ready'] ?? false) === true) {
+        if ($release !== null && ($release->metadata['release_ready'] ?? false) === true && $release->status === Release::STATUS_READY) {
             $missing[] = 'This commit already has valid, release_ready metadata recorded.';
-        }
-        if ($release !== null && ! $release->isLegacyFallbackEligible()) {
-            $missing[] = 'An ordinary exact-commit Release cannot be made ready through admin backfill.';
         }
 
         $requiredChecks = $this->requiredChecks($migrationFiles);
@@ -168,14 +165,35 @@ final class ReleaseBackfillService
 
         $metadata = $this->validator->validate($project, $metadata);
 
-        return DB::transaction(function () use ($project, $metadata, $actorEmail, $confirmedChecks): Release {
-            $release = $this->releases->recordLegacyMetadata(
-                $project,
-                $metadata,
-                'admin_backfill',
-                'admin_confirmed_historical_release',
-                $actorEmail,
-            );
+        return DB::transaction(function () use ($project, $state, $metadata, $actorEmail, $confirmedChecks, $allChecksConfirmed, $riskFlags): Release {
+            $existingRelease = $state['release'];
+            if ($existingRelease !== null && ! $existingRelease->isLegacyFallbackEligible()) {
+                $existingMetadata = is_array($existingRelease->metadata) ? $existingRelease->metadata : [];
+                $mergedMetadata = array_merge($existingMetadata, $metadata);
+                $release = $this->releases->recordMetadata($project, $mergedMetadata);
+                if ($allChecksConfirmed && $riskFlags === [] && $release->status !== Release::STATUS_READY) {
+                    $mergedMetadata['release_ready'] = true;
+                    $mergedMetadata['build_result'] = ['required' => true, 'status' => 'passed', 'contract' => 'admin-backfill-repaired'];
+                    $release->forceFill([
+                        'status' => Release::STATUS_READY,
+                        'metadata' => $mergedMetadata,
+                        'artifact_checked_at' => now(),
+                        'ready_at' => $release->ready_at ?? now(),
+                        'failed_at' => null,
+                        'failure_code' => null,
+                        'failure_message' => null,
+                    ])->save();
+                    $release = $release->refresh();
+                }
+            } else {
+                $release = $this->releases->recordLegacyMetadata(
+                    $project,
+                    $metadata,
+                    'admin_backfill',
+                    'admin_confirmed_historical_release',
+                    $actorEmail,
+                );
+            }
 
             AuditLogEntry::record(
                 actorType: AuditLogEntry::ACTOR_USER,

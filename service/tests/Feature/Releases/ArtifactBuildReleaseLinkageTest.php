@@ -138,6 +138,59 @@ class ArtifactBuildReleaseLinkageTest extends TestCase
         $this->assertDatabaseCount('deployments', 0);
     }
 
+    public function test_build_artifact_success_transitions_release_to_ready_atomically(): void
+    {
+        [$project, $agent] = $this->buildContext('saas-platform');
+        $sha = str_repeat('b', 40);
+
+        $release = Release::create([
+            'project_id' => $project->id,
+            'commit_hash' => $sha,
+            'branch' => 'main',
+            'status' => Release::STATUS_ARTIFACT_BUILDING,
+            'source' => 'github_webhook',
+            'readiness_policy' => Release::READINESS_POLICY_EXACT_COMMIT,
+            'source_received_at' => now(),
+        ]);
+
+        $job = PublishJob::create([
+            'local_agent_id' => $agent->id,
+            'project_id' => $project->id,
+            'release_id' => $release->id,
+            'action' => PublishJob::ACTION_BUILD_ARTIFACT,
+            'status' => PublishJob::STATUS_RUNNING,
+            'reviewed_head_sha' => $sha,
+            'reviewed_branch' => 'main',
+            'evidence_verified_at' => now(),
+            'evidence_digest' => str_repeat('d', 64),
+            'release_evidence' => [
+                'checks' => [['id' => 'phpunit', 'status' => 'passed']],
+            ],
+            'started_at' => now(),
+            'heartbeat_at' => now(),
+            'lease_expires_at' => now()->addSeconds(300),
+        ]);
+
+        $verifiedArtifact = \App\Models\Artifact::factory()->create([
+            'project_id' => $project->id,
+            'commit_hash' => $sha,
+            'branch' => 'main',
+            'status' => \App\Models\Artifact::STATUS_AVAILABLE,
+            'semantic_status' => 'verified',
+            'publish_job_id' => $job->id,
+            'release_id' => $release->id,
+        ]);
+
+        app(\App\Services\Publish\PublishJobService::class)->reportResult($job, $sha, 'ok');
+
+        $release->refresh();
+        $this->assertSame(Release::STATUS_READY, $release->status);
+        $this->assertTrue($release->metadata['release_ready']);
+        $this->assertSame('passed', $release->metadata['build_result']['status']);
+        $this->assertNotNull($release->ready_at);
+        $this->assertSame($release->id, $verifiedArtifact->fresh()->release_id);
+    }
+
     /** @return array{Project, LocalAgent} */
     private function buildContext(string $projectKey): array
     {

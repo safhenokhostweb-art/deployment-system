@@ -177,8 +177,10 @@ class LocalAgentJobController extends Controller
         if ($job->action === PublishJob::ACTION_BUILD_ARTIFACT && ArtifactDependencyPolicy::required($job->project->project_key)) {
             $minimum = (string) config('deployment.min_local_agent_version_for_dependency_pinning');
             if (!is_string($agent->agent_version) || !version_compare($agent->agent_version, $minimum, '>=')) {
-                $this->publishJobs->reportFailure($job, "Dependency-pinned artifacts require Local Agent {$minimum} or newer.");
-                abort(409, "Dependency-pinned artifacts require Local Agent {$minimum} or newer.");
+                $message = "Dependency-pinned artifacts require Local Agent {$minimum} or newer.";
+                $this->publishJobs->reportFailure($job, $message);
+
+                return response()->json(['job' => null, 'warning' => $message]);
             }
         }
 

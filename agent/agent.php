@@ -176,7 +176,8 @@ function pollAndExecute(Client $client, RecipeStepRunner $recipeRunner, Pipeline
     $response = $client->request('GET', '/api/agent/jobs/next');
 
     if ($response['status'] !== 200) {
-        $logger->warn("Poll returned HTTP {$response['status']}");
+        $msg = trim((string) ($response['body']['message'] ?? ''));
+        $logger->warn("Poll returned HTTP {$response['status']}" . ($msg !== '' ? ": {$msg}" : ''));
 
         return;
     }
@@ -264,7 +265,8 @@ function pollAndExecuteDiscovery(Client $client, array $config, Logger $logger):
     $response = $client->request('GET', '/api/agent/discovery-jobs/next');
 
     if ($response['status'] !== 200) {
-        $logger->warn("Discovery poll returned HTTP {$response['status']}");
+        $msg = trim((string) ($response['body']['message'] ?? ''));
+        $logger->warn("Discovery poll returned HTTP {$response['status']}" . ($msg !== '' ? ": {$msg}" : ''));
 
         return;
     }
@@ -309,7 +311,8 @@ function pollAndExecuteOperation(Client $client, Executor $executor, array $conf
     $response = $client->request('GET', '/api/agent/operation-jobs/next');
 
     if ($response['status'] !== 200) {
-        $logger->warn("Operation poll returned HTTP {$response['status']}");
+        $msg = trim((string) ($response['body']['message'] ?? ''));
+        $logger->warn("Operation poll returned HTTP {$response['status']}" . ($msg !== '' ? ": {$msg}" : ''));
 
         return;
     }
@@ -421,7 +424,8 @@ function pollAndExecuteSelfUpgrade(Client $client, Executor $executor, Logger $l
     $response = $client->request('GET', '/api/agent/control-jobs/next');
 
     if ($response['status'] !== 200) {
-        $logger->warn("Self-upgrade poll returned HTTP {$response['status']}");
+        $msg = trim((string) ($response['body']['message'] ?? ''));
+        $logger->warn("Self-upgrade poll returned HTTP {$response['status']}" . ($msg !== '' ? ": {$msg}" : ''));
 
         return;
     }

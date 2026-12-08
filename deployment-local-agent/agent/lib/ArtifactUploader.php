@@ -120,8 +120,11 @@ final class ArtifactUploader
                 $workspace->root(),
                 $prepared['commitTimestamp'],
                 $buildResult,
-                function (string $stage) use ($jobId): void {
+                function (string $stage) use ($jobId, $onTick): void {
                     $this->logger->info("Artifact {$jobId}: {$stage}.");
+                    if ($onTick !== null) {
+                        $onTick();
+                    }
                 },
                 [
                     'project_key' => $projectKey,

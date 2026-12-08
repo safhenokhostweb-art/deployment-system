@@ -336,31 +336,34 @@ class PublishJobService
      */
     public function heartbeat(PublishJob $job, LocalAgent $localAgent): PublishJob
     {
-        abort_unless($job->local_agent_id === $localAgent->id, 403, 'This publish job does not belong to the authenticated Local Agent.');
+        return ConcurrencyRetry::transaction(function () use ($job, $localAgent): PublishJob {
+            $locked = PublishJob::query()->lockForUpdate()->find($job->id) ?? $job;
+            abort_unless($locked->local_agent_id === $localAgent->id, 403, 'This publish job does not belong to the authenticated Local Agent.');
 
-        if ($job->isTerminal()) {
-            $this->recordLateCallback($job, 'heartbeat');
+            if ($locked->isTerminal()) {
+                $this->recordLateCallback($locked, 'heartbeat');
 
-            return $job;
-        }
+                return $locked;
+            }
 
-        abort_unless($job->status === PublishJob::STATUS_RUNNING, 409, 'Only a running publish job accepts a heartbeat.');
+            abort_unless($locked->status === PublishJob::STATUS_RUNNING, 409, 'Only a running publish job accepts a heartbeat.');
 
-        $now = now();
-        $leaseSeconds = (int) config('deployment.publish_job_lease_seconds');
+            $now = now();
+            $leaseSeconds = (int) config('deployment.publish_job_lease_seconds');
 
-        $job->update([
-            'heartbeat_at' => $now,
-            'lease_expires_at' => $now->copy()->addSeconds($leaseSeconds),
-        ]);
-
-        if ($job->project->locked_by_publish_job_id === $job->id) {
-            $job->project->update([
-                'lock_expires_at' => $now->copy()->addSeconds((int) config('deployment.publish_lock_ttl_seconds')),
+            $locked->update([
+                'heartbeat_at' => $now,
+                'lease_expires_at' => $now->copy()->addSeconds($leaseSeconds),
             ]);
-        }
 
-        return $job;
+            if ($locked->project !== null && $locked->project->locked_by_publish_job_id === $locked->id) {
+                $locked->project->update([
+                    'lock_expires_at' => $now->copy()->addSeconds((int) config('deployment.publish_lock_ttl_seconds')),
+                ]);
+            }
+
+            return $locked->refresh();
+        });
     }
 
     /**
@@ -721,47 +724,53 @@ class PublishJobService
             }
         }
 
-        $job->update([
-            'status' => PublishJob::STATUS_SUCCEEDED,
-            'active_build_key' => null,
-            'result_commit_hash' => $commitHash,
-            'output' => $this->redactor->redact($output),
-            'error_message' => null,
-            'finished_at' => now(),
-        ]);
+        ConcurrencyRetry::transaction(function () use (&$job, $commitHash, $output): void {
+            $job->update([
+                'status' => PublishJob::STATUS_SUCCEEDED,
+                'active_build_key' => null,
+                'result_commit_hash' => $commitHash,
+                'output' => $this->redactor->redact($output),
+                'error_message' => null,
+                'finished_at' => now(),
+            ]);
 
-        $this->releaseProjectLock($job);
+            $this->releaseProjectLock($job);
 
-        // Phase 5.2: if this PublishJob originated from a LocalChangeDetectionJob
-        // (see LocalChangeDetectionService::approve()), close the loop on
-        // that row too — a direct model update rather than injecting
-        // LocalChangeDetectionService here, since this is the only thing
-        // PublishJobService needs from it.
-        LocalChangeDetectionJob::where('publish_job_id', $job->id)->update(['status' => LocalChangeDetectionJob::STATUS_PUBLISHED]);
+            // Phase 5.2: if this PublishJob originated from a LocalChangeDetectionJob
+            // (see LocalChangeDetectionService::approve()), close the loop on
+            // that row too — a direct model update rather than injecting
+            // LocalChangeDetectionService here, since this is the only thing
+            // PublishJobService needs from it.
+            LocalChangeDetectionJob::where('publish_job_id', $job->id)->update(['status' => LocalChangeDetectionJob::STATUS_PUBLISHED]);
 
-        AuditLogEntry::record(
-            actorType: AuditLogEntry::ACTOR_AGENT,
-            actorIdentifier: $job->localAgent->public_id,
-            action: $job->action === PublishJob::ACTION_ROLLBACK ? 'publish_job.rollback_succeeded' : ($job->action === PublishJob::ACTION_BUILD_ARTIFACT ? 'publish_job.artifact_build_succeeded' : 'publish_job.succeeded'),
-            subjectType: PublishJob::class,
-            subjectId: $job->id,
-            metadata: ['commit_hash' => $commitHash],
-        );
+            AuditLogEntry::record(
+                actorType: AuditLogEntry::ACTOR_AGENT,
+                actorIdentifier: $job->localAgent->public_id,
+                action: $job->action === PublishJob::ACTION_ROLLBACK ? 'publish_job.rollback_succeeded' : ($job->action === PublishJob::ACTION_BUILD_ARTIFACT ? 'publish_job.artifact_build_succeeded' : 'publish_job.succeeded'),
+                subjectType: PublishJob::class,
+                subjectId: $job->id,
+                metadata: ['commit_hash' => $commitHash],
+            );
 
-        // No-source-change publish bridge: this publish succeeded WITHOUT a
-        // git push (the commit already existed remotely), so no GitHub push
-        // webhook will ever fire and no Deployment would be created by the
-        // normal webhook-driven path. Create the one intended Deployment
-        // attempt here, idempotently, and correlate it to this publish.
-        $this->bridgeNoSourceChangeDeployment($job);
+            // No-source-change publish bridge: this publish succeeded WITHOUT a
+            // git push (the commit already existed remotely), so no GitHub push
+            // webhook will ever fire and no Deployment would be created by the
+            // normal webhook-driven path. Create the one intended Deployment
+            // attempt here, idempotently, and correlate it to this publish.
+            $this->bridgeNoSourceChangeDeployment($job);
 
-        event(new PublishJobSucceeded($job->refresh()));
+            if ($job->action === PublishJob::ACTION_BUILD_ARTIFACT && $job->release_id !== null) {
+                $release = Release::query()->lockForUpdate()->find($job->release_id);
+                if ($release !== null) {
+                    $this->releases->syncArtifactState($release);
+                }
+            }
 
-        if ($job->action === PublishJob::ACTION_BUILD_ARTIFACT && $job->release_id !== null) {
-            $this->releases->syncArtifactState($job->release);
-        }
+            $refreshed = $job->refresh();
+            DB::afterCommit(static fn () => event(new PublishJobSucceeded($refreshed)));
+        });
 
-        return $job;
+        return $job->refresh();
     }
 
     /**

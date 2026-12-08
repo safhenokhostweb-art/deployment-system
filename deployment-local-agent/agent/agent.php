@@ -391,7 +391,8 @@ function pollAndExecutePublish(Client $client, GitManager $git, CommitManager $c
     $response = $client->request('GET', '/api/local-agent/publish-jobs/next');
 
     if ($response['status'] !== 200) {
-        $logger->warn("Poll returned HTTP {$response['status']}");
+        $msg = trim((string) ($response['body']['message'] ?? ''));
+        $logger->warn("Poll returned HTTP {$response['status']}" . ($msg !== '' ? ": {$msg}" : ''));
 
         return;
     }
