@@ -29,6 +29,7 @@ class LocalAgentControlJobService
                 LocalAgentControlJob::ACTION_RESTART,
                 LocalAgentControlJob::ACTION_FETCH_LOGS,
                 LocalAgentControlJob::ACTION_RELOAD_CONFIG,
+                LocalAgentControlJob::ACTION_TRIGGER_WORKSPACE_INVENTORY,
                 LocalAgentControlJob::ACTION_UPGRADE,
             ], true),
             422,
@@ -281,6 +282,7 @@ class LocalAgentControlJobService
         return match ($action) {
             LocalAgentControlJob::ACTION_RESTART => 'local_agent.restart_requested',
             LocalAgentControlJob::ACTION_RELOAD_CONFIG => 'local_agent.reload_config_requested',
+            LocalAgentControlJob::ACTION_TRIGGER_WORKSPACE_INVENTORY => 'local_agent.trigger_workspace_inventory_requested',
             LocalAgentControlJob::ACTION_UPGRADE => 'local_agent.upgrade_requested',
             default => 'local_agent.logs_requested',
         };
@@ -291,6 +293,7 @@ class LocalAgentControlJobService
         return match ($action) {
             LocalAgentControlJob::ACTION_RESTART => 'local_agent.restarted',
             LocalAgentControlJob::ACTION_RELOAD_CONFIG => 'local_agent.reload_config_completed',
+            LocalAgentControlJob::ACTION_TRIGGER_WORKSPACE_INVENTORY => 'local_agent.trigger_workspace_inventory_completed',
             LocalAgentControlJob::ACTION_UPGRADE => 'local_agent.upgraded',
             default => 'local_agent.logs_fetched',
         };

@@ -50,6 +50,16 @@ class LocalAgentControlJobServiceTest extends TestCase
         $this->assertSame(LocalAgentControlJob::STATUS_QUEUED, $job->status);
     }
 
+    public function test_queue_accepts_the_trigger_workspace_inventory_action(): void
+    {
+        $agent = LocalAgent::factory()->approved()->create();
+
+        $job = app(LocalAgentControlJobService::class)->queue($agent, LocalAgentControlJob::ACTION_TRIGGER_WORKSPACE_INVENTORY, 'admin@example.test');
+
+        $this->assertSame(LocalAgentControlJob::ACTION_TRIGGER_WORKSPACE_INVENTORY, $job->action);
+        $this->assertSame(LocalAgentControlJob::STATUS_QUEUED, $job->status);
+    }
+
     public function test_claim_next_returns_the_oldest_queued_job_for_that_agent_only(): void
     {
         $agent = LocalAgent::factory()->approved()->create();

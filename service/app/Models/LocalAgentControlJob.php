@@ -29,6 +29,14 @@ class LocalAgentControlJob extends Model
      * a new one. See agent.php's pollAndHandleControl().
      */
     public const ACTION_RELOAD_CONFIG = 'reload_config';
+
+    /**
+     * Force an immediate workspace inventory report from the agent.
+     * Useful when the Hub's workspace_inventory_received_at is stale and
+     * the Admin wants to trigger a fresh scan without waiting for the
+     * agent's regular interval.
+     */
+    public const ACTION_TRIGGER_WORKSPACE_INVENTORY = 'trigger_workspace_inventory';
     public const ACTION_UPGRADE = 'upgrade';
 
     public const STATUS_QUEUED = 'queued';

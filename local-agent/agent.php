@@ -61,6 +61,7 @@ require __DIR__ . '/lib/DependencyRepositoryResolver.php';
 require __DIR__ . '/lib/ScopedSshConfig.php';
 require __DIR__ . '/lib/WorkspaceSourcePreparer.php';
 require __DIR__ . '/lib/PinnedDependencyMaterializer.php';
+require __DIR__ . '/lib/ArtifactFileManifest.php';
 require __DIR__ . '/lib/ArtifactBuilder.php';
 require __DIR__ . '/lib/ArtifactUploader.php';
 require __DIR__ . '/lib/ExactCommitEvidence.php';
@@ -315,6 +316,11 @@ do {
         $lastSyncedAt = time();
         if ($syncResult['synced']) {
             $knownConfigVersion = $syncResult['config_version'];
+            // A successful project sync may have updated project_id/mapping_id
+            // or added new projects — force an immediate workspace inventory
+            // report on the next cycle so the Hub's workspace_inventory_received_at
+            // is updated and the "stale workspace report" check passes.
+            $lastReportedWorkspaceInventory = [];
         }
     }
     // Consumed regardless of what triggered shouldSync() above — a
@@ -345,7 +351,7 @@ do {
         // starting next cycle's shouldSync() check — same deferred
         // timing as every other control action here (e.g. `restart`
         // itself doesn't exit until this same call returns).
-        if (pollAndHandleControl($client, $git, $config, $projects, $configPath, $logger)) {
+        if (pollAndHandleControl($client, $git, $config, $projects, $configPath, $logger, $lastReportedWorkspaceInventory)) {
             $reloadRequested = true;
         }
     } catch (\Throwable $e) {
@@ -729,6 +735,9 @@ function pollAndDetectChanges(Client $client, GitManager $git, array $projects, 
  * process — polled every cycle like publish jobs and change detection,
  * since there is deliberately no inbound path to a developer's machine.
  *
+ * @param array<string, array{hash: string, at: int}> $lastReportedWorkspaceInventory
+ *     Passed by reference so a trigger_workspace_inventory job can clear
+ *     it and force an immediate report on the next cycle.
  * @return bool true when a `reload_config` job was claimed this cycle —
  *     the caller forces a project-config sync attempt starting next
  *     cycle (see ProjectConfigSyncScheduler's $reloadRequested param).
@@ -736,7 +745,7 @@ function pollAndDetectChanges(Client $client, GitManager $git, array $projects, 
  *     way to reach this process, so clicking "Force Config Reload" in
  *     the Hub (which queues exactly this job) *is* the manual command.
  */
-function pollAndHandleControl(Client $client, GitManager $git, array $config, array $projects, string $configPath, Logger $logger): bool
+function pollAndHandleControl(Client $client, GitManager $git, array $config, array $projects, string $configPath, Logger $logger, array &$lastReportedWorkspaceInventory): bool
 {
     $response = $client->request('GET', '/api/local-agent/control-jobs/next');
 
@@ -776,6 +785,17 @@ function pollAndHandleControl(Client $client, GitManager $git, array $config, ar
             $client->request('POST', $reportPath, ['status' => 'succeeded', 'output' => 'Project configuration will be resynchronized now.']);
 
             return true;
+        }
+
+        if ($job['action'] === 'trigger_workspace_inventory') {
+            $logger->info("Control job {$job['id']}: workspace inventory report trigger requested — forcing immediate report");
+            $client->request('POST', $reportPath, ['status' => 'succeeded', 'output' => 'Workspace inventory report will be sent now.']);
+            // Clear the last-reported state so the next workspace inventory
+            // cycle sends a fresh report for all projects (same effect as a
+            // successful project sync — see agent.php main loop).
+            $lastReportedWorkspaceInventory = [];
+
+            return false;
         }
 
         if ($job['action'] === 'upgrade') {
