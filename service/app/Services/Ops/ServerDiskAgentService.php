@@ -40,6 +40,13 @@ class ServerDiskAgentService
         '/var/www/sandogh-previous',
         '/var/www/deployment-system/service/app',
         '/var/www/deployment-system/persistent/database',
+        'C:\\laragon\\www\\saas-platform\\app',
+        'C:\\laragon\\www\\saas-platform\\storage\\app\\public',
+        'C:\\laragon\\www\\saas-platform\\storage\\app\\private',
+        'C:\\laragon\\www\\customer-site\\app',
+        'C:\\laragon\\www\\customer-site\\storage',
+        'C:\\laragon\\www\\deployment-system\\service\\app',
+        'C:\\laragon\\www\\deployment-system\\persistent\\database',
     ];
 
     private const ALLOWED_ROOTS = [
@@ -52,6 +59,11 @@ class ServerDiskAgentService
         '/var/lib/nginx/body/',
         '/tmp/',
         '/var/tmp/',
+        'C:\\laragon\\www\\',
+        'C:\\laragon\\logs\\',
+        'C:\\laragon\\tmp\\',
+        'C:\\Windows\\Temp\\',
+        'C:\\Users\\',
     ];
 
     private const ALLOWED_EXACT_PATHS = [
@@ -59,6 +71,14 @@ class ServerDiskAgentService
         '/var/log/journal',
         '/root/.npm',
         '/root/.cache',
+        'C:\\laragon\\www\\saas-platform\\storage\\app\\install-packages',
+        'C:\\laragon\\www\\saas-platform\\storage\\logs',
+        'C:\\laragon\\www\\saas-platform\\storage\\framework\\cache',
+        'C:\\laragon\\www\\saas-platform\\storage\\framework\\views',
+        'C:\\laragon\\www\\saas-platform\\storage\\framework\\sessions',
+        'C:\\laragon\\www\\deployment-system\\service\\storage\\logs',
+        'C:\\laragon\\www\\deployment-system\\service\\storage\\framework\\cache',
+        'C:\\laragon\\www\\deployment-system\\persistent\\artifacts',
     ];
 
     /**
@@ -394,7 +414,7 @@ class ServerDiskAgentService
             return false;
         }
 
-        $isAbsolute = $normalized[0] === '/' || (PHP_OS_FAMILY === 'Windows' && preg_match('/^[A-Za-z]:\//', $normalized) === 1);
+        $isAbsolute = $normalized[0] === '/' || (PHP_OS_FAMILY === 'Windows' && preg_match('/^[A-Za-z]:[\/\\\\]/', $normalized) === 1);
         if (!$isAbsolute) {
             return false;
         }
@@ -405,7 +425,8 @@ class ServerDiskAgentService
         }
 
         foreach (self::FORBIDDEN_PREFIXES as $prefix) {
-            if ($normalized === $prefix || str_starts_with($normalized, $prefix)) {
+            $normPrefix = $this->normalizePath($prefix);
+            if ($normalized === $normPrefix || str_starts_with($normalized, $normPrefix . '/') || str_starts_with($normalized, $normPrefix . '\\')) {
                 return false;
             }
         }
@@ -416,12 +437,15 @@ class ServerDiskAgentService
         );
 
         foreach (array_merge(self::ALLOWED_ROOTS, $extraRoots) as $root) {
-            if ($root !== '/' && str_starts_with($normalized, $root)) {
+            $normRoot = $this->normalizePath($root);
+            $normRoot = rtrim($normRoot, '/') . '/';
+            if ($normRoot !== '/' && str_starts_with($normalized, $normRoot)) {
                 return true;
             }
         }
 
-        return in_array($normalized, self::ALLOWED_EXACT_PATHS, true);
+        $exactPaths = array_map(fn ($p) => $this->normalizePath($p), self::ALLOWED_EXACT_PATHS);
+        return in_array($normalized, $exactPaths, true);
     }
 
     /**
@@ -441,8 +465,15 @@ class ServerDiskAgentService
                     '/var/www/*.failed-*',
                     '/var/www/*-backup-*',
                     '/var/www/sandogh-release*',
+                    'C:\\laragon\\www\\*.backup-*',
+                    'C:\\laragon\\www\\*.failed-*',
+                    'C:\\laragon\\www\\*-backup-*',
+                    'C:\\laragon\\www\\sandogh-release*',
+                    'C:\\laragon\\www\\saas-platform\\storage\\app\\*.backup-*',
+                    'C:\\laragon\\www\\deployment-system\\persistent\\artifacts\\*',
                 ], 'نسخه پشتیبان یا ریلیز قدیمی استقرار'),
                 $this->collectNewestKept('/var/www/deployment-system/persistent/artifacts/*', 2, 'آرتیفکت قدیمی بیلد استقرار'),
+                $this->collectNewestKept('C:\\laragon\\www\\deployment-system\\persistent\\artifacts\\*', 2, 'آرتیفکت قدیمی بیلد استقرار (Windows)'),
                 $this->collectPrunableCustomerPackages(),
             );
         }
@@ -475,8 +506,20 @@ class ServerDiskAgentService
                     '/var/log/nginx/*.1',
                     '/var/log/php*/*.gz',
                     '/var/log/php*/*.1',
+                    'C:\\laragon\\logs\\*.log',
+                    'C:\\laragon\\logs\\*.log.*',
+                    'C:\\laragon\\logs\\nginx\\*.log',
+                    'C:\\laragon\\logs\\nginx\\*.log.*',
+                    'C:\\laragon\\logs\\php\\*.log',
+                    'C:\\laragon\\logs\\php\\*.log.*',
+                    'C:\\laragon\\www\\saas-platform\\storage\\logs\\*.log',
+                    'C:\\laragon\\www\\saas-platform\\storage\\logs\\*.log.*',
+                    'C:\\laragon\\www\\deployment-system\\service\\storage\\logs\\*.log',
+                    'C:\\laragon\\www\\deployment-system\\service\\storage\\logs\\*.log.*',
                 ], 'لاگ چرخیده و آرشیوشده سیستم/وب‌سرور'),
                 $this->collectOlderThanDays('/opt/deployment-agent/storage/logs/*.log', 7, 'لاگ قدیمی ایجنت (بیش از ۷ روز)'),
+                $this->collectOlderThanDays('C:\\laragon\\www\\saas-platform\\storage\\logs\\*.log', 7, 'لاگ قدیمی Laravel (بیش از ۷ روز)'),
+                $this->collectOlderThanDays('C:\\laragon\\www\\deployment-system\\service\\storage\\logs\\*.log', 7, 'لاگ قدیمی deployment-system (بیش از ۷ روز)'),
             );
 
             if (is_dir('/var/log/journal')) {
@@ -518,6 +561,14 @@ class ServerDiskAgentService
                 '/home/deployment-agent/.npm',
                 '/home/deployment-agent/.cache',
                 '/var/lib/nginx/body/*',
+                'C:\\Users\\*\\.npm',
+                'C:\\Users\\*\\.cache',
+                'C:\\Users\\*\\AppData\\Local\\npm-cache',
+                'C:\\Users\\*\\AppData\\Local\\Composer',
+                'C:\\laragon\\www\\saas-platform\\bootstrap\\cache\\*.php',
+                'C:\\laragon\\www\\saas-platform\\storage\\framework\\cache\\data\\*',
+                'C:\\laragon\\www\\deployment-system\\service\\bootstrap\\cache\\*.php',
+                'C:\\laragon\\www\\deployment-system\\service\\storage\\framework\\cache\\data\\*',
             ], 'کش پکیج‌ها (apt/npm/composer) قابل بازسازی');
         }
 
@@ -552,6 +603,23 @@ class ServerDiskAgentService
                 '/root/*.tar.gz',
                 '/root/*.zip',
                 '/root/*.sql',
+                'C:\\Windows\\Temp\\*.tar.gz',
+                'C:\\Windows\\Temp\\*.zip',
+                'C:\\Windows\\Temp\\*.sql',
+                'C:\\Windows\\Temp\\*.bak',
+                'C:\\laragon\\tmp\\*.tar.gz',
+                'C:\\laragon\\tmp\\*.zip',
+                'C:\\laragon\\tmp\\*.sql',
+                'C:\\laragon\\tmp\\*.bak',
+                'C:\\laragon\\www\\saas-platform\\storage\\app\\temp\\*',
+                'C:\\laragon\\www\\saas-platform\\storage\\app\\tmp\\*',
+                'C:\\laragon\\www\\saas-platform\\storage\\app\\livewire-tmp\\*',
+                'C:\\laragon\\www\\saas-platform\\storage\\app\\backups\\*',
+                'C:\\laragon\\www\\saas-platform\\storage\\backups\\*',
+                'C:\\laragon\\www\\deployment-system\\service\\storage\\app\\temp\\*',
+                'C:\\laragon\\www\\deployment-system\\service\\storage\\app\\tmp\\*',
+                'C:\\laragon\\www\\deployment-system\\service\\storage\\app\\backups\\*',
+                'C:\\laragon\\www\\deployment-system\\service\\storage\\backups\\*',
             ], 'آرشیو موقت یا بک‌آپ دستی در /tmp و /root');
         }
 

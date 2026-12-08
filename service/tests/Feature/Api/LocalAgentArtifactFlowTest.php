@@ -526,16 +526,16 @@ class LocalAgentArtifactFlowTest extends TestCase
         $this->assertFileExists($userIniPath);
         $userIni = file_get_contents($userIniPath);
         $this->assertIsString($userIni);
-        $this->assertStringContainsString('post_max_size = 256M', $userIni);
-        $this->assertStringContainsString('upload_max_filesize = 256M', $userIni);
+        $this->assertStringContainsString('post_max_size = 512M', $userIni);
+        $this->assertStringContainsString('upload_max_filesize = 512M', $userIni);
 
         $vhostPath = dirname(base_path()) . '/ops/nginx-diagnostics/deployment-system.vhost';
         $this->assertFileExists($vhostPath);
         $vhost = file_get_contents($vhostPath);
         $this->assertIsString($vhost);
-        $this->assertStringContainsString('client_max_body_size 256M;', $vhost);
-        $this->assertStringContainsString('post_max_size=256M', $vhost);
-        $this->assertStringContainsString('upload_max_filesize=256M', $vhost);
+        $this->assertStringContainsString('client_max_body_size 512M;', $vhost);
+        $this->assertStringContainsString('post_max_size=512M', $vhost);
+        $this->assertStringContainsString('upload_max_filesize=512M', $vhost);
     }
 
     public function test_chunked_content_upload_reassembles_and_verifies_checksum(): void

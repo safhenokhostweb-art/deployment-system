@@ -1,7 +1,7 @@
 server {
     listen 80;
     listen [::]:80;
-    client_max_body_size 256M;
+    client_max_body_size 512M;
     server_name deployment.safhenokhost.ir;
 
     root /var/www/deployment-system/service/public;
@@ -18,8 +18,8 @@ server {
     location ~ \.php$ {
         include snippets/fastcgi-php.conf;
         fastcgi_pass unix:/run/php/php8.3-fpm.sock;
-        fastcgi_read_timeout 300s;
-        fastcgi_param PHP_VALUE "post_max_size=256M \n upload_max_filesize=256M \n max_execution_time=300 \n max_input_time=300";
+        fastcgi_read_timeout 600s;
+        fastcgi_param PHP_VALUE "post_max_size=512M \n upload_max_filesize=512M \n max_execution_time=600 \n max_input_time=600";
     }
 
     location ~ /\.(?!well-known).* {
