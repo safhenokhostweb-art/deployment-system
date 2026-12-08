@@ -85,11 +85,19 @@ class VerifyLocalAgentRequestSignature
             $stream = $request->getContent(true);
 
             if (is_resource($stream)) {
+                $emptyReads = 0;
                 while (!feof($stream)) {
                     $chunk = fread($stream, 65536);
-                    if ($chunk === false || $chunk === '') {
+                    if ($chunk === false) {
                         break;
                     }
+                    if ($chunk === '') {
+                        if (++$emptyReads > 5) {
+                            break;
+                        }
+                        continue;
+                    }
+                    $emptyReads = 0;
                     hash_update($hashCtx, $chunk);
                     fwrite($tempHandle, $chunk);
                     $totalBytes += strlen($chunk);

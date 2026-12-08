@@ -128,7 +128,88 @@ class LocalAgentArtifactController extends Controller
 
         try {
             $tempFile = $request->attributes->get('uploaded_temp_file');
-            if ($tempFile && file_exists($tempFile)) {
+            $totalChunks = (int) $request->header('X-Artifact-Total-Chunks', 1);
+            $chunkIndex = (int) $request->header('X-Artifact-Chunk-Index', 0);
+
+            if ($totalChunks > 1) {
+                abort_if($totalChunks > 200, 422, 'X-Artifact-Total-Chunks exceeds maximum allowed chunks.');
+                abort_if($chunkIndex < 0 || $chunkIndex >= $totalChunks, 422, 'Invalid X-Artifact-Chunk-Index.');
+                abort_unless($tempFile && file_exists($tempFile), 400, 'Chunked artifact upload requires a body.');
+
+                $chunkDir = storage_path('app/artifact-chunks/' . $artifact->public_id);
+                if (!is_dir($chunkDir) && !@mkdir($chunkDir, 0755, true) && !is_dir($chunkDir)) {
+                    throw new \RuntimeException('Could not create artifact chunk directory.');
+                }
+
+                $chunkPath = $chunkDir . '/part_' . $chunkIndex . '.bin';
+                if (!@rename($tempFile, $chunkPath)) {
+                    if (!@copy($tempFile, $chunkPath)) {
+                        throw new \RuntimeException('Could not persist artifact upload chunk.');
+                    }
+                    @unlink($tempFile);
+                }
+
+                for ($i = 0; $i < $totalChunks; $i++) {
+                    if (!is_file($chunkDir . '/part_' . $i . '.bin')) {
+                        return response()->json([
+                            'status'       => 'chunk_received',
+                            'artifact_id'  => $artifact->public_id,
+                            'chunk_index'  => $chunkIndex,
+                            'total_chunks' => $totalChunks,
+                        ]);
+                    }
+                }
+
+                $assembledPath = tempnam(sys_get_temp_dir(), 'hub_art_asm_');
+                $assembledHandle = $assembledPath !== false ? fopen($assembledPath, 'wb') : false;
+                if ($assembledPath === false || $assembledHandle === false) {
+                    if (is_string($assembledPath) && file_exists($assembledPath)) {
+                        @unlink($assembledPath);
+                    }
+                    throw new \RuntimeException('Could not allocate temporary file to assemble artifact chunks.');
+                }
+
+                $hashCtx = hash_init('sha256');
+                $assembledSize = 0;
+                try {
+                    for ($i = 0; $i < $totalChunks; $i++) {
+                        $partPath = $chunkDir . '/part_' . $i . '.bin';
+                        $partHandle = fopen($partPath, 'rb');
+                        if ($partHandle === false) {
+                            throw new \RuntimeException("Could not open artifact chunk {$i}.");
+                        }
+                        while (!feof($partHandle)) {
+                            $buf = fread($partHandle, 65536);
+                            if ($buf === false || $buf === '') {
+                                break;
+                            }
+                            hash_update($hashCtx, $buf);
+                            fwrite($assembledHandle, $buf);
+                            $assembledSize += strlen($buf);
+                        }
+                        fclose($partHandle);
+                        @unlink($partPath);
+                    }
+                    @rmdir($chunkDir);
+                    fclose($assembledHandle);
+                    $assembledHandle = null;
+
+                    $finalized = $this->artifacts->finalizeUploadFromFile(
+                        artifact: $artifact,
+                        filePath: $assembledPath,
+                        retentionCount: (int) config('deployment.artifact_retention_count_per_project'),
+                        precalculatedHash: hash_final($hashCtx),
+                        fileSize: $assembledSize,
+                    );
+                } finally {
+                    if (is_resource($assembledHandle)) {
+                        fclose($assembledHandle);
+                    }
+                    if (file_exists($assembledPath)) {
+                        @unlink($assembledPath);
+                    }
+                }
+            } elseif ($tempFile && file_exists($tempFile)) {
                 $finalized = $this->artifacts->finalizeUploadFromFile(
                     artifact: $artifact,
                     filePath: $tempFile,

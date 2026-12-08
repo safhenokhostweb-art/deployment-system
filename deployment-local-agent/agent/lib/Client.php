@@ -133,9 +133,10 @@ final class Client
      * Signs over exactly these bytes, same canonical-string scheme as
      * request()'s JSON body.
      *
+     * @param array<int, string> $extraHeaders
      * @return array{status: int, body: array<string, mixed>}
      */
-   public function uploadRawBody(string $method, string $path, string $rawBody, ?callable $onTick = null): array
+   public function uploadRawBody(string $method, string $path, string $rawBody, ?callable $onTick = null, array $extraHeaders = []): array
 {
     $timestamp = (string) time();
     $nonce = Security::nonce();
@@ -143,7 +144,7 @@ final class Client
 
     $url = rtrim($this->baseUrl, '/') . $path;
 
-    $headers = [
+    $headers = array_merge([
         'Authorization: Bearer ' . $this->agentToken,
         'X-Deployment-Local-Agent-Id: ' . $this->localAgentId,
         'X-Deployment-Timestamp: ' . $timestamp,
@@ -151,7 +152,7 @@ final class Client
         'X-Deployment-Signature: ' . $signature,
         'Content-Type: application/octet-stream',
         'Accept: application/json',
-    ];
+    ], $extraHeaders);
 
     $ch = curl_init($url);
 

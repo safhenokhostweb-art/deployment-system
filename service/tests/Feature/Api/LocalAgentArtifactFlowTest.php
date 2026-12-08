@@ -538,6 +538,61 @@ class LocalAgentArtifactFlowTest extends TestCase
         $this->assertStringContainsString('upload_max_filesize=256M', $vhost);
     }
 
+    public function test_chunked_content_upload_reassembles_and_verifies_checksum(): void
+    {
+        [$agent, $project] = $this->mappedAgentAndProject();
+        $content = $this->buildZipBytes([
+            'index.php' => '<?php echo "chunked-upload-ok";',
+            'payload.txt' => str_repeat('chunk-data-', 200),
+        ]);
+        $checksum = hash('sha256', $content);
+
+        $createBody = [
+            'project_key' => $project->project_key,
+            'commit_hash' => str_repeat('d', 40),
+            'branch' => 'main',
+            'checksum_sha256' => $checksum,
+            'size_bytes' => strlen($content),
+        ];
+        $createPath = '/api/local-agent/artifacts';
+        $artifactId = $this->postJson($createPath, $createBody, $this->headersFor($agent, 'POST', $createPath, json_encode($createBody)))
+            ->assertCreated()
+            ->json('artifact_id');
+
+        $contentPath = "/api/local-agent/artifacts/{$artifactId}/content";
+        $chunks = str_split($content, (int) ceil(strlen($content) / 3));
+        $totalChunks = count($chunks);
+        $this->assertGreaterThan(1, $totalChunks);
+
+        foreach ($chunks as $idx => $chunkBytes) {
+            $headers = $this->headersFor($agent, 'POST', $contentPath, $chunkBytes);
+            $response = $this->call('POST', $contentPath, [], [], [], array_merge(
+                $this->toRawServerVars($headers),
+                [
+                    'CONTENT_TYPE' => 'application/octet-stream',
+                    'CONTENT_LENGTH' => (string) strlen($chunkBytes),
+                    'HTTP_X_ARTIFACT_CHUNK_INDEX' => (string) $idx,
+                    'HTTP_X_ARTIFACT_TOTAL_CHUNKS' => (string) $totalChunks,
+                ],
+            ), $chunkBytes);
+
+            $response->assertOk();
+            if ($idx < $totalChunks - 1) {
+                $response->assertJsonPath('status', 'chunk_received')
+                    ->assertJsonPath('chunk_index', $idx)
+                    ->assertJsonPath('total_chunks', $totalChunks);
+            } else {
+                $response->assertJsonPath('status', 'ok')
+                    ->assertJsonPath('artifact_id', $artifactId)
+                    ->assertJsonPath('size_bytes', strlen($content));
+            }
+        }
+
+        $artifact = Artifact::where('public_id', $artifactId)->firstOrFail();
+        $this->assertSame(Artifact::STATUS_AVAILABLE, $artifact->status);
+        $this->assertSame($checksum, $artifact->checksum_sha256);
+    }
+
     /**
      * @param array<string, string> $headers
      * @return array<string, string>

@@ -30,6 +30,8 @@ namespace LocalAgent;
  */
 final class ArtifactUploader
 {
+    private const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
+
     public function __construct(
         private readonly LocalBuildRunner $buildRunner,
         private readonly WorkspaceSourcePreparer $sourcePreparer,
@@ -159,27 +161,75 @@ final class ArtifactUploader
                 return ['succeeded' => false, 'message' => 'Hub accepted artifact metadata but returned no artifact_id.', 'failureCode' => 'artifact_upload_failed'];
             }
 
-            $contents = file_get_contents($archivePath);
-            if ($contents === false) {
-                return ['succeeded' => false, 'message' => "Could not read the assembled artifact back from {$archivePath}.", 'failureCode' => 'artifact_build_failed'];
+            $fileSize = filesize($archivePath);
+            if ($fileSize === false) {
+                return ['succeeded' => false, 'message' => "Could not stat the assembled artifact at {$archivePath}.", 'failureCode' => 'artifact_build_failed'];
             }
 
             $this->logger->info("Artifact {$jobId}: upload started ({$archive['size']} bytes).");
-            $uploadResponse = $this->retryHub(fn () => $this->client->uploadRawBody(
-    'POST',
-    "/api/local-agent/artifacts/{$artifactId}/content",
-    $contents,
-    $onTick
-));
+
+            if ($fileSize <= self::CHUNK_SIZE_BYTES) {
+                $contents = file_get_contents($archivePath);
+                if ($contents === false) {
+                    return ['succeeded' => false, 'message' => "Could not read the assembled artifact back from {$archivePath}.", 'failureCode' => 'artifact_build_failed'];
+                }
+                $uploadResponse = $this->retryHub(fn () => $this->client->uploadRawBody(
+                    'POST',
+                    "/api/local-agent/artifacts/{$artifactId}/content",
+                    $contents,
+                    $onTick
+                ));
+            } else {
+                $totalChunks = (int) ceil($fileSize / self::CHUNK_SIZE_BYTES);
+                $handle = fopen($archivePath, 'rb');
+                if ($handle === false) {
+                    return ['succeeded' => false, 'message' => "Could not open the assembled artifact at {$archivePath} for chunked upload.", 'failureCode' => 'artifact_build_failed'];
+                }
+
+                $uploadResponse = ['status' => 500, 'body' => ['message' => 'No chunks uploaded.']];
+                try {
+                    for ($chunkIndex = 0; $chunkIndex < $totalChunks; $chunkIndex++) {
+                        $chunkBytes = fread($handle, self::CHUNK_SIZE_BYTES);
+                        if ($chunkBytes === false || $chunkBytes === '') {
+                            return ['succeeded' => false, 'message' => "Unexpected EOF reading artifact chunk {$chunkIndex}/{$totalChunks} from {$archivePath}.", 'failureCode' => 'artifact_build_failed'];
+                        }
+                        $uploadResponse = $this->retryHub(fn () => $this->client->uploadRawBody(
+                            'POST',
+                            "/api/local-agent/artifacts/{$artifactId}/content",
+                            $chunkBytes,
+                            $onTick,
+                            [
+                                "X-Artifact-Chunk-Index: {$chunkIndex}",
+                                "X-Artifact-Total-Chunks: {$totalChunks}",
+                            ]
+                        ));
+                        if ($uploadResponse['status'] !== 200) {
+                            break;
+                        }
+                    }
+                } finally {
+                    fclose($handle);
+                }
+            }
 
             if ($uploadResponse['status'] !== 200) {
-                $message = $uploadResponse['body']['message'] ?? "HTTP {$uploadResponse['status']}";
+                $body = is_array($uploadResponse['body'] ?? null) ? $uploadResponse['body'] : [];
+                $message = $body['message'] ?? "HTTP {$uploadResponse['status']}";
+                if (isset($body['post_max_size']) || isset($body['content_length'])) {
+                    $message .= sprintf(
+                        ' [content_length=%s, received_bytes=%s, post_max_size=%s, upload_max_filesize=%s]',
+                        (string) ($body['content_length'] ?? 'n/a'),
+                        (string) ($body['received_bytes'] ?? 'n/a'),
+                        (string) ($body['post_max_size'] ?? 'n/a'),
+                        (string) ($body['upload_max_filesize'] ?? 'n/a'),
+                    );
+                }
                 // The Hub's own defense-in-depth content validation
                 // (ArtifactService::validateArchiveContents()) reports a
                 // specific `reason` for a missing-vendor/missing-build
                 // rejection — surfaced as the matching, more useful
                 // failure_code instead of the generic upload-failed one.
-                $failureCode = match ($uploadResponse['body']['reason'] ?? null) {
+                $failureCode = match ($body['reason'] ?? null) {
                     'missing_vendor' => 'artifact_missing_vendor',
                     'missing_build' => 'artifact_missing_build',
                     default => 'artifact_upload_failed',
