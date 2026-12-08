@@ -108,6 +108,7 @@ class ServerDiskAgentService
             'ok' => true,
             'disk' => $this->diskStats(),
             'categories' => $categories,
+            'customer_packages_retention' => $this->summarizeCustomerPackageRetention(),
             'protected_notice' => 'فایل‌های هسته، دیتابیس‌ها، .env و رسانه‌های فعال محافظت شده‌اند.',
             'audited_at' => now()->toIso8601String(),
         ];
@@ -141,7 +142,7 @@ class ServerDiskAgentService
             }
         }
 
-        if ($targets === [] && $safeCategories !== []) {
+        if ($safeCategories !== []) {
             $audit = $this->audit();
             foreach ($audit['categories'] as $cat) {
                 if (!in_array($cat['key'] ?? '', $safeCategories, true)) {
@@ -736,6 +737,44 @@ class ServerDiskAgentService
 
             return false;
         }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function summarizeCustomerPackageRetention(array $explicitProtectedPaths = []): array
+    {
+        $keepCount = max(1, (int) config('deployment.server_disk_agent.customer_packages_keep', 5));
+        $plan = $this->planCustomerPackageRetention($explicitProtectedPaths, $keepCount);
+
+        $kept = [];
+        $protected = [];
+        $prunable = [];
+        $prunableBytes = 0;
+
+        foreach ($plan as $entry) {
+            $label = $entry['version'] ? ('v' . $entry['version']) : basename($entry['path']);
+            match ($entry['decision']) {
+                'keep_newest' => $kept[] = $label,
+                'protected' => $protected[] = $label,
+                default => (function () use (&$prunable, &$prunableBytes, $label, $entry): void {
+                    $prunable[] = $label;
+                    $prunableBytes += (int) $entry['size_bytes'];
+                })(),
+            };
+        }
+
+        return [
+            'keep_count' => $keepCount,
+            'total_packages' => count($plan),
+            'kept_count' => count($kept),
+            'protected_count' => count($protected),
+            'prunable_count' => count($prunable),
+            'prunable_bytes' => $prunableBytes,
+            'kept_versions' => $kept,
+            'protected_versions' => $protected,
+            'prunable_versions' => $prunable,
+        ];
     }
 
     /**
