@@ -71,6 +71,7 @@ class ServerDiskAgentService
         '/var/log/journal',
         '/root/.npm',
         '/root/.cache',
+        '/var/www/deployment-system/persistent/artifacts',
         'C:\\laragon\\www\\saas-platform\\storage\\app\\install-packages',
         'C:\\laragon\\www\\saas-platform\\storage\\logs',
         'C:\\laragon\\www\\saas-platform\\storage\\framework\\cache',
@@ -181,6 +182,7 @@ class ServerDiskAgentService
         $deletedCount = 0;
         $reclaimedBytes = 0;
         $skipped = [];
+        $skippedDetails = [];
 
         foreach ($targets as $target) {
             if (!file_exists($target) && !is_link($target)) {
@@ -189,15 +191,18 @@ class ServerDiskAgentService
 
             if (is_link($target) || $this->isProtectedPackagePath($target, $protectedSet)) {
                 $skipped[] = $target;
+                $skippedDetails[$target] = 'Protected (symlink or active package)';
                 continue;
             }
 
             [$size, $files] = $this->measurePath($target);
-            if ($this->deletePath($target)) {
+            $deleteResult = $this->deletePath($target);
+            if ($deleteResult['success']) {
                 $deletedCount += max(1, $files);
                 $reclaimedBytes += $size;
             } else {
                 $skipped[] = $target;
+                $skippedDetails[$target] = $deleteResult['error'] ?? 'Unknown error';
             }
         }
 
@@ -214,6 +219,7 @@ class ServerDiskAgentService
                     'deleted_count' => $deletedCount,
                     'reclaimed_bytes' => $reclaimedBytes,
                     'skipped_count' => count($skipped),
+                    'skipped_details' => $skippedDetails,
                 ],
                 ipAddress: $ipAddress,
             );
@@ -226,6 +232,7 @@ class ServerDiskAgentService
             'deleted_count' => $deletedCount,
             'reclaimed_bytes' => $reclaimedBytes,
             'skipped_paths' => $skipped,
+            'skipped_details' => $skippedDetails,
             'disk_before' => $diskBefore,
             'disk_after' => $diskAfter,
         ];
@@ -769,14 +776,23 @@ class ServerDiskAgentService
         return [$bytes, $files];
     }
 
-    private function deletePath(string $path): bool
+    /**
+     * @return array{success: bool, error: string|null}
+     */
+    private function deletePath(string $path): array
     {
+        // Special handling for systemd journal - use journalctl vacuum instead of direct deletion
+        if ($path === '/var/log/journal') {
+            return $this->vacuumSystemdJournal();
+        }
+
         if (is_file($path)) {
-            return @unlink($path);
+            $result = @unlink($path);
+            return ['success' => $result, 'error' => $result ? null : 'Permission denied or file in use'];
         }
 
         if (!is_dir($path)) {
-            return false;
+            return ['success' => false, 'error' => 'Path does not exist'];
         }
 
         try {
@@ -790,21 +806,55 @@ class ServerDiskAgentService
                 $itemPath = $item->getPathname();
                 if ($item->isLink() || $item->isFile()) {
                     if (!@unlink($itemPath)) {
-                        return false;
+                        return ['success' => false, 'error' => "Failed to delete file: {$itemPath}"];
                     }
                 } elseif ($item->isDir()) {
                     if (!@rmdir($itemPath)) {
-                        return false;
+                        return ['success' => false, 'error' => "Failed to remove directory: {$itemPath}"];
                     }
                 }
             }
 
-            return @rmdir($path);
+            $result = @rmdir($path);
+            return ['success' => $result, 'error' => $result ? null : "Failed to remove parent directory: {$path}"];
         } catch (Throwable $e) {
             Log::warning('ServerDiskAgentService: failed to delete path', ['path' => $path, 'error' => $e->getMessage()]);
 
-            return false;
+            return ['success' => false, 'error' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Vacuum systemd journal to free space without direct file deletion.
+     *
+     * @return array{success: bool, error: string|null}
+     */
+    private function vacuumSystemdJournal(): array
+    {
+        // Try vacuum by size (keep last 100MB)
+        $cmd = 'journalctl --vacuum-size=100M 2>&1';
+        $output = [];
+        $returnVar = 0;
+        exec($cmd, $output, $returnVar);
+
+        if ($returnVar === 0) {
+            return ['success' => true, 'error' => null];
+        }
+
+        // Fallback: try vacuum by time (keep last 7 days)
+        $cmd = 'journalctl --vacuum-time=7d 2>&1';
+        $output = [];
+        $returnVar = 0;
+        exec($cmd, $output, $returnVar);
+
+        if ($returnVar === 0) {
+            return ['success' => true, 'error' => null];
+        }
+
+        $errorOutput = implode("\n", $output);
+        Log::warning('ServerDiskAgentService: journalctl vacuum failed', ['output' => $errorOutput]);
+
+        return ['success' => false, 'error' => 'journalctl vacuum failed: ' . $errorOutput];
     }
 
     /**
