@@ -408,6 +408,94 @@ class SmartArtifactCommitSelectionTest extends TestCase
         $this->assertSame(str_repeat('e', 40), $job->reviewed_head_sha);
     }
 
+    public function test_latest_build_action_with_existing_artifact_redirects_to_deploy_latest_review(): void
+    {
+        [$user, $project, $mapping] = $this->verifiedProject('saas-platform', str_repeat('c', 40));
+        $release = Release::factory()->create([
+            'project_id' => $project->id,
+            'branch' => 'main',
+            'commit_hash' => str_repeat('c', 40),
+            'status' => Release::STATUS_READY,
+        ]);
+        $artifact = Artifact::factory()->physicallyAvailable()->create([
+            'project_id' => $project->id,
+            'release_id' => $release->id,
+            'commit_hash' => str_repeat('c', 40),
+            'branch' => 'main',
+            'status' => Artifact::STATUS_AVAILABLE,
+        ]);
+
+        $response = $this->actingAs($user)->post(route('projects.publish', $project), [
+            'local_project_mapping_id' => $mapping->id,
+            'commit_selection_mode' => 'latest',
+            'commit_hash' => str_repeat('c', 40),
+            'artifact_action' => 'build',
+        ]);
+
+        $response->assertRedirect(route('projects.deploy-latest.show', $project));
+        $response->assertSessionHas('status', 'Artifact found. Review release readiness and explicitly confirm deployment.');
+        $this->assertDatabaseCount('publish_jobs', 0);
+    }
+
+    public function test_explicit_rebuild_action_queues_new_build_even_when_artifact_exists(): void
+    {
+        [$user, $project, $mapping] = $this->verifiedProject('saas-platform', str_repeat('c', 40));
+        $release = Release::factory()->create([
+            'project_id' => $project->id,
+            'branch' => 'main',
+            'commit_hash' => str_repeat('c', 40),
+            'status' => Release::STATUS_READY,
+        ]);
+        Artifact::factory()->physicallyAvailable()->create([
+            'project_id' => $project->id,
+            'release_id' => $release->id,
+            'commit_hash' => str_repeat('c', 40),
+            'branch' => 'main',
+            'status' => Artifact::STATUS_AVAILABLE,
+        ]);
+
+        $this->actingAs($user)->get(route('projects.show', $project))
+            ->assertOk()
+            ->assertSee('id="artifact-rebuild-button"', false)
+            ->assertSee(__('ui.publish.rebuild_artifact'));
+
+        $response = $this->actingAs($user)->post(route('projects.publish', $project), [
+            'local_project_mapping_id' => $mapping->id,
+            'commit_selection_mode' => 'latest',
+            'commit_hash' => str_repeat('c', 40),
+            'artifact_action' => 'rebuild',
+        ]);
+
+        $job = PublishJob::sole();
+        $response->assertRedirect(route('projects.publish.show', [$project, $job]));
+        $this->assertSame(PublishJob::ACTION_BUILD_ARTIFACT, $job->action);
+        $this->assertSame(str_repeat('c', 40), $job->reviewed_head_sha);
+    }
+
+    public function test_advanced_mode_can_rebuild_even_when_existing_artifact_is_available(): void
+    {
+        [$user, $project, $mapping] = $this->verifiedProject('saas-platform', str_repeat('d', 40));
+        $target = str_repeat('e', 40);
+        Artifact::factory()->physicallyAvailable()->create([
+            'project_id' => $project->id,
+            'commit_hash' => $target,
+            'branch' => 'main',
+            'status' => Artifact::STATUS_AVAILABLE,
+        ]);
+
+        $response = $this->actingAs($user)->post(route('projects.publish', $project), [
+            'local_project_mapping_id' => $mapping->id,
+            'commit_selection_mode' => 'advanced',
+            'commit_hash' => $target,
+            'artifact_action' => 'build',
+        ]);
+
+        $job = PublishJob::sole();
+        $response->assertRedirect(route('projects.publish.show', [$project, $job]));
+        $this->assertSame(PublishJob::ACTION_BUILD_ARTIFACT, $job->action);
+        $this->assertSame($target, $job->reviewed_head_sha);
+    }
+
     /**
      * Bootstrap-only case: no Release row exists yet for either project's
      * branch, so options() falls back to the GitHub/mapping-derived

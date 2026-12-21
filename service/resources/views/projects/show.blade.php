@@ -393,6 +393,7 @@
             <button type="submit" name="artifact_action" value="build" id="artifact-build-button" class="btn btn-primary" @if($project->requires_complete_artifact && ($project->authoritative_build_local_agent_id === null || empty($defaultArtifactCommit['is_build_ready']) || !empty($defaultArtifactCommit['existing_artifact_id']))) disabled @endif>{{ $project->requires_complete_artifact ? __('ui.publish.artifact_button') : __('ui.publish.button') }}</button>
             @if ($project->requires_complete_artifact)
                 <button type="submit" name="artifact_action" value="use_existing" id="artifact-use-existing" class="btn" style="display:{{ !empty($defaultArtifactCommit['existing_artifact_id']) ? 'inline-flex' : 'none' }};">{{ __('ui.publish.use_existing_artifact') }}</button>
+                <button type="submit" name="artifact_action" value="rebuild" id="artifact-rebuild-button" class="btn" style="display:{{ ($project->authoritative_build_local_agent_id !== null && !empty($defaultArtifactCommit['is_build_ready']) && !empty($defaultArtifactCommit['existing_artifact_id'])) ? 'inline-flex' : 'none' }};">{{ __('ui.publish.rebuild_artifact') }}</button>
                 <a class="btn" id="artifact-deploy-latest" href="{{ route('projects.deploy-latest.show', $project) }}">Review &amp; Deploy Latest</a>
             @endif
         </form>
@@ -409,6 +410,7 @@
                     const advancedCommit = document.getElementById('advanced-commit-hash');
                     const build = document.getElementById('artifact-build-button');
                     const reuse = document.getElementById('artifact-use-existing');
+                    const rebuild = document.getElementById('artifact-rebuild-button');
                     const authoritativeConfigured = @json($project->authoritative_build_local_agent_id !== null);
                     const text = (id, value) => document.getElementById(id).textContent = value || '—';
 
@@ -434,6 +436,7 @@
                             commit.value = option.remote_sha || '';
                             build.disabled = !authoritativeConfigured || !option.is_build_ready || Boolean(option.existing_artifact_id);
                             reuse.style.display = option.existing_artifact_id ? 'inline-flex' : 'none';
+                            rebuild.style.display = (authoritativeConfigured && option.is_build_ready && option.existing_artifact_id) ? 'inline-flex' : 'none';
                         }
                     }
 
@@ -445,6 +448,7 @@
                             commit.value = advancedCommit.value;
                             build.disabled = false;
                             reuse.style.display = 'none';
+                            rebuild.style.display = 'none';
                         } else {
                             render();
                         }

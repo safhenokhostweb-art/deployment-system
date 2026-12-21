@@ -112,7 +112,7 @@ class PublishController extends Controller
             $validated = $request->validate([
                 'commit_hash' => 'nullable|string|regex:/^[0-9a-f]{40}$/',
                 'commit_selection_mode' => 'nullable|in:latest,advanced',
-                'artifact_action' => 'nullable|in:build,use_existing',
+                'artifact_action' => 'nullable|in:build,use_existing,rebuild',
             ]);
 
             $selectionMode = $validated['commit_selection_mode'] ?? ArtifactCommitSelector::MODE_LATEST;
@@ -120,8 +120,9 @@ class PublishController extends Controller
             $commitHash = $this->artifactCommits->resolveCommit($mapping, $selectionMode, $validated['commit_hash'] ?? null, $remoteHead);
             $branch = $mapping->effectiveBranch();
             $existingArtifact = $this->artifactCommits->findAvailableArtifact($project, $commitHash, $branch);
+            $artifactAction = $validated['artifact_action'] ?? 'build';
 
-            if (($validated['artifact_action'] ?? 'build') === 'use_existing') {
+            if ($artifactAction === 'use_existing') {
                 abort_unless($existingArtifact !== null, 409, 'No available Artifact exists for the selected project, commit, and branch.');
                 abort_unless($selectionMode === ArtifactCommitSelector::MODE_LATEST, 409, 'Advanced commits cannot bypass latest-release review.');
 
@@ -129,9 +130,9 @@ class PublishController extends Controller
                     ->with('status', 'Artifact found. Review release readiness and explicitly confirm deployment.');
             }
 
-            if ($existingArtifact !== null) {
-                return redirect()->route('projects.show', $project)
-                    ->with('status', "Artifact already exists (ID {$existingArtifact->id}) and is ready to use.");
+            if ($existingArtifact !== null && $artifactAction !== 'rebuild' && $selectionMode !== ArtifactCommitSelector::MODE_ADVANCED) {
+                return redirect()->route('projects.deploy-latest.show', $project)
+                    ->with('status', 'Artifact found. Review release readiness and explicitly confirm deployment.');
             }
 
             $job = $this->publishJobs->queueArtifactBuild($mapping->localAgent, $project, $commitHash, $branch, $request->user()->email);
