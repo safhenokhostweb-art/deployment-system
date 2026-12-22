@@ -287,7 +287,8 @@ class ServerDiskAgentService
             }
 
             [$size, $files] = $this->measurePath($path);
-            if ($this->deletePath($path)) {
+            $deleteResult = $this->deletePath($path);
+            if (!empty($deleteResult['success'])) {
                 $deletedCount += max(1, $files);
                 $reclaimedBytes += $size;
                 $prunedPaths[] = $path;
@@ -770,7 +771,7 @@ class ServerDiskAgentService
                 }
             }
         } catch (Throwable $e) {
-            Log::debug('ServerDiskAgentService: unable to measure directory', ['path' => $path, 'error' => $e->getMessage()]);
+            $this->safeLog('debug', 'ServerDiskAgentService: unable to measure directory', ['path' => $path, 'error' => $e->getMessage()]);
         }
 
         return [$bytes, $files];
@@ -818,7 +819,7 @@ class ServerDiskAgentService
             $result = @rmdir($path);
             return ['success' => $result, 'error' => $result ? null : "Failed to remove parent directory: {$path}"];
         } catch (Throwable $e) {
-            Log::warning('ServerDiskAgentService: failed to delete path', ['path' => $path, 'error' => $e->getMessage()]);
+            $this->safeLog('warning', 'ServerDiskAgentService: failed to delete path', ['path' => $path, 'error' => $e->getMessage()]);
 
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -852,9 +853,23 @@ class ServerDiskAgentService
         }
 
         $errorOutput = implode("\n", $output);
-        Log::warning('ServerDiskAgentService: journalctl vacuum failed', ['output' => $errorOutput]);
+        $this->safeLog('warning', 'ServerDiskAgentService: journalctl vacuum failed', ['output' => $errorOutput]);
 
         return ['success' => false, 'error' => 'journalctl vacuum failed: ' . $errorOutput];
+    }
+
+    /**
+     * Never let a log stream error (e.g. root-owned log file) crash disk cleanup.
+     *
+     * @param array<string, mixed> $context
+     */
+    private function safeLog(string $level, string $message, array $context = []): void
+    {
+        try {
+            Log::{$level}($message, $context);
+        } catch (Throwable) {
+            // Best-effort diagnostics only.
+        }
     }
 
     /**
