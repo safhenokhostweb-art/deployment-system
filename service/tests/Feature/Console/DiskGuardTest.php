@@ -84,7 +84,7 @@ class DiskGuardTest extends TestCase
         Process::assertRan(function ($process): bool {
             return in_array('disk.clean', $process->command, true)
                 && in_array('--target=server-disk-janitor', $process->command, true)
-                && in_array('--payload={"dry_run":false}', $process->command, true);
+                && in_array('--payload={"dry_run":false,"pressure":true}', $process->command, true);
         });
 
         $this->assertFileExists($this->statePath);
@@ -100,7 +100,7 @@ class DiskGuardTest extends TestCase
         $this->artisan('disk:guard', ['--dry-run' => true])->assertSuccessful();
 
         Process::assertRan(function ($process): bool {
-            return in_array('--payload={"dry_run":true}', $process->command, true);
+            return in_array('--payload={"dry_run":true,"pressure":true}', $process->command, true);
         });
 
         $this->assertFileDoesNotExist($this->statePath);
@@ -132,5 +132,26 @@ class DiskGuardTest extends TestCase
             ->assertFailed();
 
         Process::assertNothingRan();
+    }
+
+    public function test_scheduled_mode_runs_below_threshold_without_pressure_and_passes_retention_overrides(): void
+    {
+        config([
+            'deployment.disk_guard.retention_overrides' => [
+                'deploy-backups' => ['keep_newest' => 2],
+            ],
+        ]);
+
+        $this->mock(DiskUsage::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('percent')->twice()->andReturn(45.0, 42.0);
+        });
+
+        $this->artisan('disk:guard', ['--scheduled' => true])
+            ->expectsOutputToContain('Disk janitor completed')
+            ->assertSuccessful();
+
+        Process::assertRan(function ($process): bool {
+            return in_array('--payload={"dry_run":false,"retention_overrides":{"deploy-backups":{"keep_newest":2}}}', $process->command, true);
+        });
     }
 }

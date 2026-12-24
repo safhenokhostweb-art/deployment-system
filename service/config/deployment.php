@@ -462,6 +462,7 @@ return [
     */
     'disk_guard' => [
         'enabled' => (bool) env('DISK_GUARD_ENABLED', true),
+        'scheduled_cleanup_enabled' => (bool) env('DISK_GUARD_SCHEDULED_CLEANUP_ENABLED', true),
         'path' => (string) env('DISK_GUARD_PATH', '/'),
         'threshold_percent' => (float) env('DISK_GUARD_THRESHOLD_PERCENT', 85),
         'emergency_percent' => (float) env('DISK_GUARD_EMERGENCY_PERCENT', 90),
@@ -471,7 +472,27 @@ return [
         'janitor_workspace' => (string) env('DISK_GUARD_JANITOR_WORKSPACE', '/var/www/agents'),
         'janitor_policy' => (string) env('DISK_GUARD_JANITOR_POLICY', '/var/www/agents/disk-janitor.json'),
         'state_path' => (string) env('DISK_GUARD_STATE_PATH', storage_path('app/disk-guard.json')),
+        'retention_overrides' => array_filter([
+            'deploy-backups' => array_filter([
+                'keep_newest' => env('DISK_GUARD_DEPLOY_BACKUPS_KEEP') !== null ? max(1, (int) env('DISK_GUARD_DEPLOY_BACKUPS_KEEP')) : null,
+                'min_age_days' => env('DISK_GUARD_DEPLOY_BACKUPS_MIN_AGE_DAYS') !== null ? max(0, (int) env('DISK_GUARD_DEPLOY_BACKUPS_MIN_AGE_DAYS')) : null,
+            ], static fn ($v): bool => $v !== null),
+            'release-dirs' => array_filter([
+                'keep_newest' => env('DISK_GUARD_RELEASE_DIRS_KEEP') !== null ? max(1, (int) env('DISK_GUARD_RELEASE_DIRS_KEEP')) : null,
+            ], static fn ($v): bool => $v !== null),
+            'hub-service-backups' => array_filter([
+                'keep_newest' => env('DISK_GUARD_HUB_BACKUPS_KEEP') !== null ? max(1, (int) env('DISK_GUARD_HUB_BACKUPS_KEEP')) : null,
+            ], static fn ($v): bool => $v !== null),
+            'db-dump-backups' => array_filter([
+                'keep_newest' => env('DISK_GUARD_DB_DUMPS_KEEP') !== null ? max(1, (int) env('DISK_GUARD_DB_DUMPS_KEEP')) : null,
+            ], static fn ($v): bool => $v !== null),
+        ], static fn (array $v): bool => $v !== []),
     ],
+
+    // Hub-synced retention defaults sent to Server Agents on deployment jobs.
+    // Server-local config.php values still act as fallback/override when set.
+    'artifact_retention_count' => max(1, (int) env('DEPLOYMENT_ARTIFACT_RETENTION_COUNT', 3)),
+    'release_retention_count' => max(1, (int) env('DEPLOYMENT_RELEASE_RETENTION_COUNT', 5)),
 
     'server_disk_agent' => [
         'secret' => (string) env('SERVER_DISK_AGENT_SECRET', ''),

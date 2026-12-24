@@ -108,6 +108,16 @@ Schedule::command('disk:guard')
     ->onOneServer()
     ->when(fn (): bool => (bool) config('deployment.disk_guard.enabled'));
 
+// Daily routine retention sweep (respects min_age_days, keeps newest backups):
+// prevents old logs, expired cache, and excess backups from accumulating
+// until the disk hits the emergency threshold.
+Schedule::command('disk:guard --scheduled')
+    ->dailyAt('03:30')
+    ->withoutOverlapping(30)
+    ->onOneServer()
+    ->when(fn (): bool => (bool) config('deployment.disk_guard.enabled')
+        && (bool) config('deployment.disk_guard.scheduled_cleanup_enabled', true));
+
 // Customer update package retention (Server Disk Janitor): keeps the newest
 // SERVER_DISK_AGENT_CUSTOMER_PACKAGES_KEEP (default 5) packages and protects
 // any active/in-use package, pruning older archives automatically without SSH.

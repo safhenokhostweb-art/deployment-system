@@ -110,7 +110,7 @@ $client = new Client(
 
 $executor = new Executor();
 $recipeRunner = new RecipeStepRunner($executor, $client, $logger, new ReleaseManager());
-$artifactManager = new ArtifactManager($client);
+$artifactManager = new ArtifactManager($client, null, $logger);
 $pipelineExecutor = new PipelineExecutor($client, $executor, $artifactManager, $logger);
 $runOnce = in_array('--once', $argv, true);
 

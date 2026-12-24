@@ -162,6 +162,7 @@ final class SelfUpgradeManager
                 if (is_dir($stagingPath)) {
                     $this->recursiveDelete($stagingPath);
                 }
+                $this->pruneStaleStagingDirs($stagingRoot, $stagingPath);
             }
 
             // Restart through one fixed, sudoers-constrained helper —
@@ -242,6 +243,28 @@ final class SelfUpgradeManager
                 @unlink($path);
             }
         }
-        @rmdir($dir);
+        if (! @rmdir($dir) && is_dir($dir)) {
+            $this->logger->warn("Could not remove staging directory {$dir}");
+        }
+    }
+
+    private function pruneStaleStagingDirs(string $stagingRoot, string $currentStagingPath): void
+    {
+        if (!is_dir($stagingRoot)) {
+            return;
+        }
+        $cutoff = time() - 86400;
+        foreach (scandir($stagingRoot) ?: [] as $entry) {
+            if (!str_starts_with($entry, 'staging-')) {
+                continue;
+            }
+            $candidate = $stagingRoot . '/' . $entry;
+            if ($candidate === $currentStagingPath || !is_dir($candidate)) {
+                continue;
+            }
+            if ((@filemtime($candidate) ?: time()) < $cutoff) {
+                $this->recursiveDelete($candidate);
+            }
+        }
     }
 }

@@ -239,6 +239,13 @@ class AgentJobService
                     ? HttpHealthCheckPayload::appendToRecipe($project->deployment_recipe, $deployment->http_health_config)
                     : null,
                 'http_health_check' => $deployment->http_health_config,
+                // Hub-synced retention defaults (additive, backward-compatible:
+                // older agents ignore this key; newer agents fall back to
+                // local config or safe defaults when absent).
+                'retention' => [
+                    'artifact_retention_count' => max(1, (int) config('deployment.artifact_retention_count', 3)),
+                    'release_retention_count' => max(1, (int) config('deployment.release_retention_count', 5)),
+                ],
                 // Hub-managed persistent runtime contract. It is included
                 // only when fully configured, keeping legacy server-local
                 // config as the compatibility fallback. The signed payload

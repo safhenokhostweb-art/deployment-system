@@ -30,6 +30,7 @@ final class ArtifactManager
     public function __construct(
         private readonly Client $client,
         private readonly ?ReleaseValidator $releaseValidator = null,
+        private readonly ?Logger $logger = null,
     ) {
     }
 
@@ -690,32 +691,143 @@ final class ArtifactManager
 
     /**
      * Keeps only the newest $retentionCount backups (`{workingDirectory}.backup-*`
-     * siblings) — deleting older ones so disk usage never grows
-     * unbounded. Manual rollback (renaming a backup back into place) is
-     * a server-side operation outside this agent's scope for the
-     * customer-site pipeline model; see the final report's rollback plan.
+     * siblings) and prunes stale `.staging-*` / `.failed-*` siblings and
+     * abandoned `da-artifact-*.zip` temp files older than 24 hours. Every
+     * deletion failure is recorded and logged — never silently ignored.
      */
     private function cleanupOldBackups(string $workingDirectory, int $retentionCount): void
     {
         $parent = dirname($workingDirectory);
-        $prefix = basename($workingDirectory) . '.backup-';
+        $base = basename($workingDirectory);
+        $prefix = $base . '.backup-';
+        $retentionCount = max(1, $retentionCount);
 
         if (!is_dir($parent)) {
             return;
         }
 
         $backups = [];
+        $staleTemps = [];
+        $cutoff = time() - 86400;
         foreach (scandir($parent) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $full = $parent . '/' . $entry;
             if (str_starts_with($entry, $prefix)) {
-                $backups[] = $parent . '/' . $entry;
+                $backups[] = $full;
+            } elseif (
+                (str_starts_with($entry, $base . '.staging-') || str_starts_with($entry, $base . '.failed-'))
+                && is_dir($full)
+                && (@filemtime($full) ?: time()) < $cutoff
+            ) {
+                $staleTemps[] = $full;
+            } elseif (
+                str_starts_with($entry, 'da-artifact-')
+                && str_ends_with($entry, '.zip')
+                && is_file($full)
+                && (@filemtime($full) ?: time()) < $cutoff
+            ) {
+                $staleTemps[] = $full;
             }
         }
 
         usort($backups, static fn (string $a, string $b): int => (filemtime($b) ?: 0) <=> (filemtime($a) ?: 0));
 
-        foreach (array_slice($backups, $retentionCount) as $stale) {
-            self::recursiveDelete($stale);
+        $targets = array_merge(array_slice($backups, $retentionCount), $staleTemps);
+        if ($targets === []) {
+            return;
         }
+
+        $bytesFreed = 0;
+        $removedCount = 0;
+        $errors = [];
+        foreach ($targets as $stale) {
+            $report = self::deleteTreeWithReport($stale);
+            $bytesFreed += $report['bytesFreed'];
+            if ($report['errors'] !== []) {
+                array_push($errors, ...$report['errors']);
+            } else {
+                $removedCount++;
+            }
+        }
+
+        if ($this->logger !== null) {
+            $this->logger->info("Artifact cleanup for {$base}: removed {$removedCount} of " . count($targets) . " stale entries, freed {$bytesFreed} bytes.");
+            foreach (array_slice($errors, 0, 10) as $err) {
+                $this->logger->error("Artifact cleanup error for {$base}: {$err}");
+            }
+        }
+    }
+
+    /**
+     * Deletes a file, link/junction, or directory tree without following
+     * symlinks/junctions, and reports every unlink/rmdir failure explicitly.
+     *
+     * @return array{bytesFreed: int, errors: list<string>}
+     */
+    private static function deleteTreeWithReport(string $path): array
+    {
+        if (self::isLinkLike($path)) {
+            $removed = @rmdir($path) || @unlink($path);
+            if (! $removed) {
+                return ['bytesFreed' => 0, 'errors' => ["cannot remove link {$path}: " . self::lastFsError()]];
+            }
+
+            return ['bytesFreed' => 0, 'errors' => []];
+        }
+
+        if (!is_dir($path)) {
+            $size = (int) (@filesize($path) ?: 0);
+            if (! @unlink($path) && file_exists($path)) {
+                return ['bytesFreed' => 0, 'errors' => ["cannot delete {$path}: " . self::lastFsError()]];
+            }
+
+            return ['bytesFreed' => $size, 'errors' => []];
+        }
+
+        $bytesFreed = 0;
+        $errors = [];
+        $entries = @scandir($path);
+        if ($entries === false) {
+            return ['bytesFreed' => 0, 'errors' => ["cannot list {$path}: " . self::lastFsError()]];
+        }
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $child = self::deleteTreeWithReport($path . '/' . $entry);
+            $bytesFreed += $child['bytesFreed'];
+            array_push($errors, ...$child['errors']);
+        }
+
+        if (! @rmdir($path) && is_dir($path)) {
+            $errors[] = "cannot remove directory {$path}: " . self::lastFsError();
+        }
+
+        return ['bytesFreed' => $bytesFreed, 'errors' => $errors];
+    }
+
+    private static function isLinkLike(string $path): bool
+    {
+        if (is_link($path)) {
+            return true;
+        }
+        if (PHP_OS_FAMILY !== 'Windows' || !is_dir($path)) {
+            return false;
+        }
+        $real = realpath($path);
+        $parentReal = realpath(dirname($path));
+
+        return $real !== false && $parentReal !== false
+            && strcasecmp($real, $parentReal . DIRECTORY_SEPARATOR . basename($path)) !== 0;
+    }
+
+    private static function lastFsError(): string
+    {
+        $msg = error_get_last()['message'] ?? 'unknown filesystem error';
+
+        return preg_replace('/^\w+\(.*?\): /', '', $msg) ?? $msg;
     }
 
     private static function isEffectivelyEmpty(string $dir): bool

@@ -287,10 +287,11 @@ final class PipelineExecutor
             // HTTP 500 to a call site that discarded its response).
             // Activation now always gets its own, distinct sequence.
             $sequence++;
+            $retentionCount = max(1, (int) ($projectConfig['artifact_retention_count'] ?? $job['retention']['artifact_retention_count'] ?? 3));
             $artifactResult = $this->artifactManager->activate(
                 $workingDirectory,
                 $prepared['stagingPath'],
-                (int) ($projectConfig['artifact_retention_count'] ?? 3),
+                $retentionCount,
                 $persistentPaths,
                 $persistentRoot,
             );

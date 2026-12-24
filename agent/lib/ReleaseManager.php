@@ -135,13 +135,14 @@ final class ReleaseManager
      *
      * @return array<int, string> paths that were removed
      */
-    public function cleanupOldReleases(Executor $executor, string $releaseRoot, int $retentionCount, ?string $sourceRepository): array
+    public function cleanupOldReleases(Executor $executor, string $releaseRoot, int $retentionCount, ?string $sourceRepository, ?Logger $logger = null): array
     {
         $releasesDir = $this->releasesDir($releaseRoot);
         if (!is_dir($releasesDir)) {
             return [];
         }
 
+        $retentionCount = max(1, $retentionCount);
         $mustKeep = array_filter([
             $this->currentReleasePath($releaseRoot),
             $this->previousReleasePath($releaseRoot),
@@ -155,6 +156,7 @@ final class ReleaseManager
         $keep = array_unique(array_merge(array_slice($paths, 0, $retentionCount), $mustKeep));
 
         $removed = [];
+        $errors = [];
         foreach ($paths as $path) {
             if (in_array($path, $keep, true)) {
                 continue;
@@ -164,31 +166,51 @@ final class ReleaseManager
                 $executor->runArgv(['git', '-C', $sourceRepository, 'worktree', 'remove', '--force', $path], sys_get_temp_dir(), 30);
             }
 
-            self::recursiveDelete($path);
+            self::recursiveDelete($path, $errors);
             $removed[] = $path;
+        }
+
+        if ($logger !== null && ($removed !== [] || $errors !== [])) {
+            $logger->info('Release cleanup in ' . $releasesDir . ': processed ' . count($removed) . ' old release(s).');
+            foreach (array_slice($errors, 0, 10) as $err) {
+                $logger->error("Release cleanup error: {$err}");
+            }
         }
 
         return $removed;
     }
 
-    private static function recursiveDelete(string $path): void
+    /** @param list<string> $errors */
+    private static function recursiveDelete(string $path, array &$errors = []): void
     {
         if (is_link($path)) {
-            unlink($path);
+            if (! @unlink($path)) {
+                $errors[] = "cannot unlink {$path}";
+            }
 
             return;
         }
 
         if (!is_dir($path)) {
-            @unlink($path);
+            if (! @unlink($path) && file_exists($path)) {
+                $errors[] = "cannot delete {$path}";
+            }
 
             return;
         }
 
-        foreach (array_diff(scandir($path) ?: [], ['.', '..']) as $entry) {
-            self::recursiveDelete($path . '/' . $entry);
+        $entries = @scandir($path);
+        if ($entries === false) {
+            $errors[] = "cannot list {$path}";
+
+            return;
+        }
+        foreach (array_diff($entries, ['.', '..']) as $entry) {
+            self::recursiveDelete($path . '/' . $entry, $errors);
         }
 
-        @rmdir($path);
+        if (! @rmdir($path) && is_dir($path)) {
+            $errors[] = "cannot remove directory {$path}";
+        }
     }
 }
